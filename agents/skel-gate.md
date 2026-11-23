@@ -19,7 +19,10 @@ The orchestrator gives you:
 - ARTIFACT: the prompt text (gate prompt), or WORKSPACE + ID to read with orch (gates skeleton and code)
 - PARTS (skeleton gate, optional): the planned split into file-disjoint parts
 - ROUND: 1 (first look), then 2 and 3 (after each rework)
-- CHECK (gates skeleton and code): "orch.check passed" and what it checked
+- CHECK (gates skeleton and code): "orch.check passed", what it checked, and its `warnings` (rules a
+  script flags but cannot decide: F-split, F-name, F-primitive, F-iface1, F-dup, P-variants, A6). Judge
+  each warning as real or not and put the real ones in your notes; the failing rules (the rest of
+  references/functions.md, patterns.md and architecture.md `[check]` tables) a script already enforced.
 
 ## What a script already verified
 

@@ -3,8 +3,8 @@
 How skel uses this:
 - Skeleton agent reads this file when a structure choice comes up (variants, events, wrapping an
   external API, history, trees, costly objects). `functions.md` is read always and comes first.
-- Skeleton gate: the `[check]` lines at the end are mechanical (planned skel-check rules); whether
-  "use when" really holds is judged.
+- skel-check applies the `[check]` lines at the end (severity overridable in `.skel/policy.json`
+  `checks`); whether "use when" really holds is judged by the skeleton gate.
 - Distilled from the refactoring.guru catalog (GoF); links point to the full description.
 
 ## The rule
@@ -170,13 +170,13 @@ https://refactoring.guru/design-patterns/flyweight
 
 Lazy creation and caching of one expensive object → proxy (above), or a memoised factory function.
 
-## [check] — planned skel-check
+## [check] — skel-check (`workspace/skel-lib/rules.cjs`)
 
-| id | detect | how | threshold |
-|---|---|---|---|
-| P-named | pattern-shaped name without a tag | signature parse: type/function name ends in Factory, Builder, Strategy, State, Observer, Visitor, Adapter, Facade, Proxy, Decorator, Command, Handler, Mediator; contract line lacks `pattern:` | ≥ 1 |
-| P-known | unknown pattern tag | contract text: `pattern: <x>` where x is not one of this file's headings | ≥ 1 |
-| P-variants | strategy/state with too few variants | `pattern: strategy` or `state` with fewer implementations in `spec/` | < 3 strategy, < 3 state |
+| id | detect | how | threshold | severity |
+|---|---|---|---|---|
+| P-named | pattern-shaped name without a tag | signature parse: type/function name ends in Factory, Builder, Strategy, State, Observer, Visitor, Adapter, Facade, Proxy, Decorator, Command, Handler, Mediator; contract line lacks `pattern:`; error classes skipped | ≥ 1 | error |
+| P-known | unknown pattern tag | contract text: `pattern: <x>` where x is not one of this file's headings | ≥ 1 | error |
+| P-variants | strategy/state with too few variants | `pattern: strategy` or `state` on a type with fewer implementations in `spec/` | < 3 strategy, < 3 state | warn |
 
 ## Not used for skeletons
 

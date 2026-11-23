@@ -181,8 +181,11 @@ cd "$wt"
 echo running > "$state/status"; date -u +%Y-%m-%dT%H:%M:%SZ > "$state/started"
 mcp=(); [[ -f /etc/agent-mcp.json ]] && mcp=(--mcp-config /etc/agent-mcp.json)
 [[ -f "\${SKEL_HOME:-\$HOME/.skel}/agent-mcp.json" ]] && mcp=(--mcp-config "\${SKEL_HOME:-\$HOME/.skel}/agent-mcp.json")
+# codegraph (policy.codegraph): orch passes AGENT_MCP_CONFIG (the runtime's codegraph server, local backend) or
+# AGENT_CODEGRAPH=0 (off: no index); the skel-installed binary is on PATH beside these scripts.
+[[ -n \${AGENT_MCP_CONFIG:-} && -f \${AGENT_MCP_CONFIG:-} ]] && mcp+=(--mcp-config "\$AGENT_MCP_CONFIG")
 ex="\$(git rev-parse --git-common-dir)/info/exclude"; grep -qx '.codegraph/' "\$ex" 2>/dev/null || echo '.codegraph/' >> "\$ex"
-command -v codegraph >/dev/null && { codegraph init -i >/dev/null 2>&1 || true; }
+[[ \${AGENT_CODEGRAPH:-1} != 0 ]] && command -v codegraph >/dev/null && { codegraph init -i >/dev/null 2>&1 || true; }
 export AGENT_STATE_DIR="$state"
 model='$model' state='$state'
 eval "\$(cat "$state/launch")"

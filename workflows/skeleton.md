@@ -25,26 +25,38 @@ return { mode: s.skeletonMode ?? cfg.agents.skeleton.mode, pseudo: await orch.ps
 - `agent`: step 3.
 - `human` (the config, or the user said "I'll write the skeleton": `orch.state({ id, set: { skeletonMode:
   'human' } })`; "you design it" sets `'agent'`):
-  1. Ask the user to describe the functions, pointing at `~/.claude/skel/templates/skeleton.pseudo.md`:
-     each as pseudocode with `@requires/@ensures/@raises`, a typed signature with a docstring, or prose,
-     in any language. They answer in the chat or write `.skel/tasks/<ID>/skeleton.pseudo.md`.
-  2. A chat answer: save it word for word, `orch.pseudo({ id, text })`. Never edit it yourself.
-  3. Step 3 starts the agent with that description. When the description has a gap (no checkable
-     guarantee, a vague one, an unnamed error, a function without a signature), the agent does not
-     invent and does not reject: it stops with a question listing numbered additions, e.g.
-     `applyCode: add "@ensures WHEN qty is 0 THEN total 0"?`. Show them to the user as they are; each
-     one accepted, changed or rejected. Append only the accepted lines to the description (the user's
-     words, under the function they belong to), save it with `orch.pseudo({ id, text })`, and send the
-     agent `orch.answer` with the accepted description in full. Then wait again.
-  4. orch.check (step 3) compares spec/ with the accepted description 1:1: names, arity, types where
-     given, the number of @requires/@ensures, the error names. The user still approves (step 4).
+  1. **Collect.** Ask the user to describe the functions in any form: pseudocode with
+     `@requires/@ensures/@raises` (`~/.claude/skel/templates/skeleton.pseudo.md`), a typed signature with a
+     docstring, prose, or just talking it through in the chat, in any language. Or they write
+     `.skel/tasks/<ID>/skeleton.pseudo.md` themselves.
+  2. **Draft, when it is loose.** Already pseudocode or signatures: go to 3 with it word for word. Loose chat
+     or prose: interpret it into the pseudocode form yourself, one block per function:
+     `name(args) -> result`, then `@requires …`, `@ensures WHEN … THEN …` (or `КОГДА … ТО …`), `@raises
+     <Error> WHEN …`. Keep the user's names and wording; add nothing they did not say. Mark every guess on
+     its own line, `# ? assumed: <what and why>` (a name you picked, a type, an error you inferred). Show
+     the draft and ask them to edit or approve it.
+  3. **Approve.** Only the version the user approved is saved: `orch.pseudo({ id, text })`, word for word
+     (their edits included, `# ?` lines removed or kept as they say). Never edit it afterwards.
+  4. **Formalize.** Step 3 starts the agent with that description. When it has a gap (no checkable
+     guarantee, a vague one, an unnamed error, a function without a signature) or breaks a design rule
+     (`functions.md`, `patterns.md`, the architecture map), the agent does not invent and does not reject:
+     it stops with a question listing numbered additions, e.g. `applyCode: add "@ensures WHEN qty is 0
+     THEN total 0"?`. Show them to the user as they are; each one accepted, changed or rejected. Append
+     only the accepted lines to the description (the user's words, under the function they belong to),
+     save it with `orch.pseudo({ id, text })`, and send the agent `orch.answer` with the accepted
+     description in full. Then wait again.
+  5. **Check 1:1.** orch.check (step 4) compares spec/ with the accepted description: names, arity, types
+     where given, the number of @requires/@ensures, the error names. The user still approves (step 5).
 
 ## 3. Start it and wait
 
 Agent **skel-runner** with WORKSPACE, ID, REPO, TASK = `state.prompt` word for word, PHASE `skeleton`,
 DECISIONS. No MODEL: Opus by default (`models.md`). Exit: it reports STATUS needs-user with the
 skeleton. A `question` report goes to `question.md` (in human mode it is usually the proposals of
-step 2.3).
+step 2.4; in agent mode often a new module or a dependency the architecture map does not allow: the
+user's call, and a map change goes through `/skel:setup`'s architecture step, never through the task).
+The skeleton rule points the agent at `references/functions.md` (always), `patterns.md` (structure
+choices) and `architecture.md`, and makes it search the code for an existing function first.
 
 ## 4. The mechanical check, then show it and gate it in parallel
 
@@ -62,7 +74,8 @@ return { stat: diff.stat, patch, overview: sum.summary, open, thread: threads.fi
 ```
 
 - Paste the spec/ diff (stubs, contracts and INVARIANTS.md, trimmed), the design overview and planned
-  tests from summary.md, the check result in one line, and the `open` link.
+  tests from summary.md, the check result in one line (with its `warnings`: F-split, F-name, F-primitive,
+  F-iface1, F-dup, P-variants, A6 by default), and the `open` link.
 - No thread for `<ID>-skeleton` within a minute of its start: say so at once (Delta is not signed in
   in that workspace; `skel doctor` names it) and give the `open` link instead.
 - At the same time run the rest of `~/.claude/skel/workflows/gate.md` (steps 1–5) with STAGE `skeleton`,

@@ -107,12 +107,15 @@ The tester writes the real ones (`tester.md`).
   bodies; the helper is the shipped one; tsc / cargo / go over spec/; every function has a contract entry
   with examples, labels and errors in step with the stub, all errors declared; one prose line, lines ≤ 100
   characters, Ensures as WHEN/THEN; INVARIANTS.md format; every Ensures and error in the planned tests;
-  in human mode, 1:1 with the user's description.
+  in human mode, 1:1 with the user's description; the signature rules (`functions.md`, `patterns.md`
+  `[check]` tables, F-dup against the existing code); with an architecture map, every stub's
+  `@skel:module` header and A1–A8 on the stubs' and region files' imports (`architecture.md`).
 - **code**: regions intact and all filled; nothing outside them changed but imports; spec/ frozen except
   new `*.check.ts`; no file outside the skeleton but tests; tsc over `*.check.ts` (Go, Python and Rust
   signatures checked by skel-check itself); every predicate run on the implementation (examples, plus
   fast-check / hypothesis / proptest samples when the repo has them), the first counterexample per rule;
-  the project's tests; the mutation command if `projects.check.<workspace>.mutation` is set.
+  the project's tests; the mutation command if `projects.check.<workspace>.mutation` is set; with an
+  architecture map, A1–A8 on the change's source files, plus an import linter the repo configured.
 
 ## Human mode
 

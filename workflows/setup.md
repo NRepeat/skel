@@ -45,12 +45,26 @@ For each: one question with 2–4 options, recommendation first; apply the answe
 6. **Policy** (`~/.claude/skel/references/policy.md`): ship `pr` or `merge`; status `on-change`,
    `interval` or `off`; reply language and style; the agents' language; the sandbox (`auto`,
    `docker`, `deno` or `off`; `skel doctor` shows the active one; `off` is no security boundary, so
-   recommend it only when neither Docker nor Deno can run).
-7. **Workspaces.** `skel workspace setup <ws>` for each mapped Coder workspace that lacks `agent-run`
+   recommend it only when neither Docker nor Deno can run). The rule severities (`policy.checks`,
+   `references/functions.md` and `patterns.md` tables) only if the user wants one stricter or looser.
+   **codegraph** (`policy.codegraph`; MIT, github.com/colbymchenry/codegraph): recommend yes. Yes gives the
+   coding agents a local code index per worktree and its MCP server, F-dup reads it, `/skel:arch` adds its
+   edges. Off -> `skel install --codegraph yes` (installs it into the runtime, no sudo), then re-run
+   `skel workspace setup` for Coder workspaces.
+7. **Architecture** (`~/.claude/skel/references/architecture.md`; optional, recommended for a new or
+   small/medium project). Read the tree of each local repo (`git ls-files`, top 3 levels; codegraph
+   `codegraph files` when indexed) and propose a map in one message: the preset (`modular` for a new
+   project; `fsd` when the tree already has app/pages/widgets/features/entities/shared; else `custom`),
+   the modules with their paths, and `allowedDeps` from the imports you see. Ask: confirm, edit, or skip.
+   On yes: `skel config set architecture '<the json>'` (validated), then `skel arch render --write` (writes
+   `spec/ARCHITECTURE.md` into the repo beside `.skel/`; for a repo elsewhere print it with `skel arch
+   render` and give it to the user). The user commits that file; it is theirs, and no task may change it.
+   Then offer `/skel:arch` for the first report.
+8. **Workspaces.** `skel workspace setup <ws>` for each mapped Coder workspace that lacks `agent-run`
    or `skel-check` (re-run it after a skel update: it installs the checker). Optional per workspace:
    the test and mutation commands `orch.check` runs (`skel config set projects.check.<ws>.test
    '"npm test"'`, `.mutation '"npx stryker run"'`); without them it detects npm/go/pytest.
-8. **Repo rules (optional).** Offer to draft `SKEL.md` for a repo (conventions, commands,
+9. **Repo rules (optional).** Offer to draft `SKEL.md` for a repo (conventions, commands,
    verification). It goes in through a normal task (`task.md`), not by you editing the repo.
 
 ## 3. Check

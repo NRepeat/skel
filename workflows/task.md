@@ -46,7 +46,10 @@ return { issue, projects: cfg.projects, repos: cfg.repos, preview: cfg.preview, 
 ```
 
 The rest of the context: the project's DECISIONS.md (and CLAUDE.md) when present, and codegraph for
-the area if a local index exists. Nothing else.
+the area if a local index exists (`policy.codegraph`; your codegraph tools, or `codegraph query <term> -p
+<repo>` / `codegraph explore <words> -p <repo>` in Bash): name the modules the task touches, and the existing
+functions it may reuse. With an architecture map (`config().architecture`), name those modules as the map
+does. Nothing else.
 
 ## 2. Map it
 

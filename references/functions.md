@@ -2,10 +2,13 @@
 
 How skel uses this:
 - Skeleton agent reads this file on every skeleton, before writing stubs.
-- Skeleton gate: `[check]` rules are mechanical (planned skel-check rules, table at the end); the rest
-  by judgment.
+- skel-check (skeleton stage) applies the `[check]` rules mechanically (table at the end); the skeleton
+  gate judges the rest. Severity per rule: `error` fails the check, `warn` is reported to the gate;
+  `.skel/policy.json` `checks: { "<id>": "error" | "warn" | "off" }` overrides it.
 - A rule is a default, not a law: break it only with a reason on the contract line
-  (`why: <reason>`).
+  (`why: <rule id> <reason>`, e.g. `why: F-flag the wire format has the bit`); skel-check then skips that
+  rule for that function or type.
+- Reuse before declaring (F-dup): search the existing code first (codegraph when available, else grep).
 - Distilled from the refactoring.guru catalog; links point to the full technique.
 
 Format: `smell → do`. Sketch only where the rule is not obvious.
@@ -58,6 +61,9 @@ F-inline — function whose body is as clear as its name, one caller, no own Ens
   https://refactoring.guru/inline-method
 F-export — export only what another module calls. Helpers stay unexported (or absent from spec).
   https://refactoring.guru/hide-method
+F-dup [check] — a function that already exists (same name, or the same typed signature) declared again
+  → reuse it and write `reuses: <path#symbol>` on the caller's contract line, no new stub; if it does not
+  fit, `new: <why>`. Search first: codegraph (`codegraph query <name>`, its MCP tools), else grep.
 
 ## Creation
 
@@ -188,23 +194,27 @@ F-same-steps — 2+ functions run the same steps in the same order, one step dif
   exist).
   https://refactoring.guru/form-template-method
 
-## [check] rules — planned skel-check
+## [check] rules — skel-check (`workspace/skel-lib/rules.cjs`)
 
-| id | detect | how | threshold |
-|---|---|---|---|
-| F-params | params per function | signature parse | > 4 |
-| F-flag | boolean-typed param | signature parse; skip `set<X>(v: bool)` | ≥ 1 |
-| F-mutate | output through an argument | contract text: @param name as object of sets/fills/appends/updates/mutates; or Go non-receiver pointer, Rust `&mut`, with no return value | ≥ 1 |
-| F-split | unrelated Ensures clusters | contract text: group Ensures by the params/result fields they name; count disjoint groups. Also `And`/`Or` in the name | > 1 group |
-| F-cqs | query that writes | value-returning function (or name prefix get/is/has/find/list/count) whose Ensures contain a write verb (saves, writes, sets, deletes, sends, increments); skip `atomic:` | ≥ 1 |
-| F-name | vague name | name token in deny-list: handle, process, manage, do, data, info, util, helper, manager, stuff | ≥ 1 |
-| F-sentinel | failure as special value | @returns text: `-1`, `null`/`nil`/`undefined`/`false`/empty "if"/"when"/"on" failure; nullable return type with no Ensures WHEN for it | ≥ 1 |
-| F-iface1 | interface with one implementation | signature parse: interfaces/abstract types vs. implementers in `spec/`; skip `port:` | < 2 impls |
-| F-magic | unnamed numeric literal | contract text + param defaults: number other than 0, 1, -1 not equal to a declared constant's name/value | ≥ 1 |
-| F-primitive | domain concept as raw primitive | signature parse: param/field name matching id/email/url/amount/price/currency/date/phone typed string/number | same concept in ≥ 3 signatures |
-| F-tuple | positional mixed tuple | signature parse: tuple type with ≥ 2 differing element types; skip Go `(T, error)` | ≥ 1 |
-| F-collection | mutable collection exposed | signature parse: method/getter on exported type returning `T[]`/`Map`/`Set`/slice/`Vec` without readonly | ≥ 1 |
-| F-field | public mutable field | signature parse: exported class field without `readonly` (TS); other languages by judgment | ≥ 1 |
+TypeScript is parsed in full; Python, Go and Rust for every rule their signatures carry (F-field is
+TypeScript only, F-iface1 also covers Python Protocol/ABC, Rust traits and Go interfaces by method set).
+
+| id | detect | how | threshold | severity |
+|---|---|---|---|---|
+| F-params | params per function | signature parse (self/receiver not counted) | > 4 | error |
+| F-flag | boolean-typed param | signature parse; skip `set<X>(v: bool)` | ≥ 1 | error |
+| F-mutate | output through an argument | contract text: `<verb> <param>` (sets, fills, appends, updates, mutates, …) or `@param x — … in place`; or Go non-receiver pointer, Rust `&mut`, with no return value | ≥ 1 | error |
+| F-split | unrelated Ensures clusters | contract text: group Ensures by the params they name; count disjoint groups. Also `And`/`Or` in the name | > 1 group | warn |
+| F-cqs | query that writes | value-returning function (or name prefix get/is/has/find/list/count) whose Ensures contain a write verb (saves, writes, sets, deletes, sends, increments); skip `atomic:` | ≥ 1 | error |
+| F-name | vague name | name token in deny-list: handle, process, manage, do, data, info, util, helper, manager, stuff | ≥ 1 | warn |
+| F-sentinel | failure as special value | @returns text: `-1`, `null`/`nil`/`undefined`/`false`/empty "if"/"when"/"on" failure; `THEN -1`; nullable return type with no Ensures WHEN for it | ≥ 1 | error |
+| F-iface1 | interface with one implementation | signature parse: interfaces/abstract types vs. implementers in `spec/`; skip `port:` | < 2 impls | warn |
+| F-magic | unnamed numeric literal | contract text + param defaults: number other than 0, 1, -1 not equal to a declared constant's value; quoted text, ranges and a THEN echoing its WHEN skipped | ≥ 1 | error |
+| F-primitive | domain concept as raw primitive | signature parse: param/field name matching id/email/url/amount/price/currency/date/phone typed string/number | same concept in ≥ 3 signatures | warn |
+| F-tuple | positional mixed tuple | signature parse: tuple type with ≥ 2 differing element types; skip Go `(T, error)` | ≥ 1 | error |
+| F-collection | mutable collection exposed | signature parse: method/getter on exported type returning `T[]`/`Map`/`Set`/slice/`Vec` without readonly | ≥ 1 | error |
+| F-field | public mutable field | signature parse: exported class field without `readonly` (TS); other languages by judgment | ≥ 1 | error |
+| F-dup | function already exists | name (case and `_` aside) or typed signature equal to an exported function in the base (a scan), plus codegraph's index of the worktree by name; skip `reuses:` / `new:`; the file a stub mirrors is not a duplicate of itself | ≥ 1 | warn |
 
 ## Not used for skeletons
 

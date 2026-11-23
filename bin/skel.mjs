@@ -3,11 +3,13 @@
 // project's config, so a person or the orchestrator agent itself can set everything up. Run
 // `skel describe` for the agent-facing guide.
 //
-//   skel install   [--global|--local] [--tracker none|linear|github] [--sandbox auto|docker|deno|off] [--skeleton agent|human] [--yes] [--dry-run] [--force]
+//   skel install   [--global|--local] [--tracker none|linear|github] [--sandbox auto|docker|deno|off] [--skeleton agent|human] [--codegraph yes|no] [--yes] [--dry-run] [--force]
 //                                                    once per machine into ~/.claude (--local: ./.claude); asks on a TTY
 //   skel uninstall [--local]                          remove the install; every project's .skel stays
 //   skel init                                         in a project: ./.skel config + one import in ./CLAUDE.md
-//   skel config    list | path | get <file>.<key> | set <file>.<key> <value>
+//   skel config    list | path | get <file>.<key> | set <file>.<key> <value> | set <file> '<json object>'
+//                                                    files: projects agents tracker policy architecture (optional)
+//   skel arch render [--write]                        spec/ARCHITECTURE.md from .skel/architecture.json (--write: into the repo)
 //   skel sync                                         re-render the agents; project overrides go to ./.claude/agents
 //   skel doctor                                       check tools, install, config and access
 //   skel code      [--read] [--types] [-e '<js>']     run JS (stdin) against `orch` in the sandbox; --types: the API
@@ -17,9 +19,10 @@
 //   skel tracker key                                  store the Linear API key in the macOS Keychain
 //   skel describe  [--full] [--json]                  BRIEF.md, the one-page system an agent reads; --full: the long guide
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { createRequire } from 'node:module'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 
@@ -29,7 +32,7 @@ const FILES = ['projects', 'agents', 'tracker', 'policy']
 const [cmd = 'help', ...rest] = process.argv.slice(2)
 const flags = new Set(rest.filter((a) => a.startsWith('--')))
 // Flags that take a value (`--tracker linear`); their values are not positional args.
-const VALUE_FLAGS = ['--tracker', '--sandbox', '--skeleton']
+const VALUE_FLAGS = ['--tracker', '--sandbox', '--skeleton', '--codegraph']
 const valueAt = new Set(VALUE_FLAGS.map((f) => rest.indexOf(f)).filter((i) => i >= 0).map((i) => i + 1))
 const opt = (f) => (rest.includes(f) ? rest[rest.indexOf(f) + 1] : undefined)
 const args = rest.filter((a, i) => !a.startsWith('--') && !valueAt.has(i))
@@ -160,6 +163,9 @@ function sync({ project = true } = {}) {
 const TRACKERS = ['none', 'linear', 'github']
 const SANDBOXES = ['auto', 'docker', 'deno', 'off']
 const SKELETONS = ['agent', 'human']
+const YESNO = ['yes', 'no']
+// codegraph (MIT, github.com/colbymchenry/codegraph): installed into the runtime, never into a project.
+const CODEGRAPH_PKG = '@colbymchenry/codegraph'
 
 /** One question, options on one line, recommended first; Enter takes the default; a number or the name answers. */
 async function askOne(rl, question, choices, def) {
@@ -175,7 +181,7 @@ async function askOne(rl, question, choices, def) {
 /** The installer's questions: asked on a TTY unless a flag answers them or --yes is given. */
 async function answers() {
   const pick = (f, allowed) => { const v = opt(f); if (v !== undefined && !allowed.includes(v)) die(`${f} must be ${allowed.join('|')}`); return v }
-  const tracker = pick('--tracker', TRACKERS), sandbox = pick('--sandbox', SANDBOXES), skeleton = pick('--skeleton', SKELETONS)
+  const tracker = pick('--tracker', TRACKERS), sandbox = pick('--sandbox', SANDBOXES), skeleton = pick('--skeleton', SKELETONS), codegraph = pick('--codegraph', YESNO)
   if (flags.has('--global') && flags.has('--local')) die('--global or --local, not both')
   const rl = process.stdin.isTTY && !flags.has('--yes') ? createInterface({ input: process.stdin, output: process.stdout }) : null
   const ask = (...q) => askOne(rl, ...q)
@@ -184,7 +190,7 @@ async function answers() {
       setScope(await ask('1. Install where?', [['global', 'this machine, ~/.claude (all projects)'], ['local', 'this project only, ./.claude']], 'global') === 'local')
     // With no answer, keep what an earlier install saved, else the built-in default.
     const saved = (f, k, fallback) => readJson(join(R, 'defaults', `${f}.json`), {})[k] ?? fallback
-    const a = { tracker, sandbox, skeleton, explicit: { tracker: !!tracker, sandbox: !!sandbox, skeleton: !!skeleton }, linearKey: false }
+    const a = { tracker, sandbox, skeleton, codegraph, explicit: { tracker: !!tracker, sandbox: !!sandbox, skeleton: !!skeleton, codegraph: !!codegraph }, linearKey: false }
     if (!a.tracker && rl) { a.tracker = await ask('2. Tracker?', [['none', 'none, tasks as plain text'], ['linear', 'Linear'], ['github', 'GitHub issues']], saved('tracker', 'adapter', 'none')); a.explicit.tracker = true }
     a.tracker ??= saved('tracker', 'adapter', 'none')
     if (a.tracker === 'linear' && rl && process.platform === 'darwin')
@@ -196,6 +202,9 @@ async function answers() {
     const savedSkeleton = readJson(join(R, 'defaults', 'agents.json'), {}).skeleton?.mode ?? 'agent'
     if (!a.skeleton && rl) { a.skeleton = await ask('4. Who writes the skeleton?', [['agent', 'the skeleton agent (Opus) designs it'], ['human', 'you: describe the functions in pseudocode, the agent only formalizes']], savedSkeleton); a.explicit.skeleton = true }
     a.skeleton ??= savedSkeleton
+    const savedCodegraph = saved('policy', 'codegraph', true) ? 'yes' : 'no'
+    if (!a.codegraph && rl) { a.codegraph = await ask('5. Connect codegraph (a local code index the agents search before writing new code; MIT, open source)?', [['yes', 'yes'], ['no', 'no']], savedCodegraph); a.explicit.codegraph = true }
+    a.codegraph ??= savedCodegraph
     return { ...a, ...d }
   } finally { rl?.close() }
 }
@@ -208,7 +217,7 @@ function detect() {
 
 async function install() {
   const a = await answers()
-  console.log(`${NAME}: ${isLocal ? 'local install into ./.claude' : 'global install, once for this machine, into ~/.claude'} (runtime ${R}); tracker ${a.tracker}, sandbox ${a.sandbox}, skeleton ${a.skeleton}`)
+  console.log(`${NAME}: ${isLocal ? 'local install into ./.claude' : 'global install, once for this machine, into ~/.claude'} (runtime ${R}); tracker ${a.tracker}, sandbox ${a.sandbox}, skeleton ${a.skeleton}, codegraph ${a.codegraph}`)
   for (const [c, why] of [['claude', 'Claude Code CLI'], ['git', 'git'], ['coder', 'Coder CLI (only for the Coder backend)']])
     if (!have(c)) console.warn(`  missing: ${c} (${why})`)
   if (a.sandbox === 'docker' && !a.dockerUp) console.warn('  note: sandbox docker, but Docker is not running: `skel code` fails until it runs and `skel install` builds the image')
@@ -226,16 +235,16 @@ async function install() {
     try { sh('docker', ['build', '-q', '-t', 'orch-sandbox', join(R, 'core')], { stdio: 'ignore' }) }
     catch { console.warn(`  the image did not build; ${a.sandbox === 'auto' ? 'auto falls back to deno' : 'retry `skel install` once Docker works'}`) }
   })
-  step(`defaults for new projects -> ${R}/defaults (tracker.adapter ${a.tracker}, policy.sandbox ${a.sandbox}, agents.skeleton.mode ${a.skeleton}; \`${NAME} init\` copies them)`, () => {
+  step(`defaults for new projects -> ${R}/defaults (tracker.adapter ${a.tracker}, policy.sandbox ${a.sandbox}, policy.codegraph ${a.codegraph === 'yes'}, agents.skeleton.mode ${a.skeleton}; \`${NAME} init\` copies them)`, () => {
     writeJson(join(R, 'defaults', 'tracker.json'), { ...readJson(join(PKG, 'examples', NAME, 'tracker.json'), {}), adapter: a.tracker })
-    writeJson(join(R, 'defaults', 'policy.json'), { ...readJson(join(PKG, 'examples', NAME, 'policy.json'), {}), sandbox: a.sandbox })
+    writeJson(join(R, 'defaults', 'policy.json'), { ...readJson(join(PKG, 'examples', NAME, 'policy.json'), {}), sandbox: a.sandbox, codegraph: a.codegraph === 'yes' })
     const ex = readJson(join(PKG, 'examples', NAME, 'agents.json'), {})
     writeJson(join(R, 'defaults', 'agents.json'), { ...ex, skeleton: { ...ex.skeleton, mode: a.skeleton } })
   })
   // A local install into a project that already has .skel/: answers given now apply to it too.
   const projectConf = resolve(`.${NAME}`)
   if (isLocal && existsSync(join(projectConf, 'projects.json'))) {
-    for (const [f, k, v, given] of [['tracker', 'adapter', a.tracker, a.explicit.tracker], ['policy', 'sandbox', a.sandbox, a.explicit.sandbox]])
+    for (const [f, k, v, given] of [['tracker', 'adapter', a.tracker, a.explicit.tracker], ['policy', 'sandbox', a.sandbox, a.explicit.sandbox], ['policy', 'codegraph', a.codegraph === 'yes', a.explicit.codegraph]])
       if (given) step(`${projectConf}/${f}.json: ${k} = ${v}`, () => writeJson(join(projectConf, `${f}.json`), { ...readJson(join(projectConf, `${f}.json`), {}), [k]: v }))
     if (a.explicit.skeleton) step(`${projectConf}/agents.json: skeleton.mode = ${a.skeleton}`, () => {
       const cur = readJson(join(projectConf, 'agents.json'), {})
@@ -244,6 +253,15 @@ async function install() {
   }
   step(`agent scripts -> ${R}/bin (their dependencies come with \`${NAME} local add\`)`, () =>
     sh('bash', [join(PKG, 'workspace', 'setup.sh')], { env: { ...process.env, SKEL_PREFIX: join(R, 'bin'), SKEL_NO_DEPS: '1' }, stdio: ['ignore', 'ignore', 'inherit'] }))
+  // codegraph into the runtime (no sudo, never into a project): R/bin/codegraph is on the agent scripts' PATH,
+  // R/codegraph-mcp.json is the MCP server orch hands local agents. Its MIT LICENSE stays in node_modules.
+  if (a.codegraph === 'yes') step(`codegraph (${CODEGRAPH_PKG}, MIT) -> ${R}/tools; ${R}/bin/codegraph; ${R}/codegraph-mcp.json`, () => {
+    sh('npm', ['install', '--prefix', join(R, 'tools'), '--no-audit', '--no-fund', '--loglevel=error', CODEGRAPH_PKG])
+    rmSync(join(R, 'bin', 'codegraph'), { force: true })
+    symlinkSync(join(R, 'tools', 'node_modules', '.bin', 'codegraph'), join(R, 'bin', 'codegraph'))
+    writeJson(join(R, 'codegraph-mcp.json'), { mcpServers: { codegraph: { type: 'stdio', command: join(R, 'bin', 'codegraph'), args: ['serve', '--mcp'] } } })
+  })
+  else step(`codegraph off: remove ${R}/codegraph-mcp.json if present`, () => rmSync(join(R, 'codegraph-mcp.json'), { force: true }))
   step(`workspace/, docs/, examples/ -> ${R}`, () => {
     for (const d of ['workspace', 'docs', 'examples']) { rmSync(join(R, d), { recursive: true, force: true }); cpSync(join(PKG, d), join(R, d), { recursive: true }) }
   })
@@ -301,31 +319,48 @@ function uninstall() {
   console.log(`kept every project's .${NAME}/ config. The import line in their CLAUDE.md now points at nothing; drop it or run \`${NAME} install\` again.`)
 }
 
-/** `<file>.<a.b.c>` -> [file path, key path]. */
-function locate(key) {
+// architecture.json is optional and never written by init: absent = no architecture checks.
+const CONF_FILES = [...FILES, 'architecture']
+/** `<file>.<a.b.c>` -> [file path, key path]; a bare `<file>` (set only: a whole JSON object) -> [file path, []]. */
+function locate(key, whole = false) {
   const [file, ...path] = String(key ?? '').split('.')
-  if (!FILES.includes(file) || !path.length) die(`key must look like <${FILES.join('|')}>.<path>, e.g. policy.ship or agents.coder.model`)
+  if (!CONF_FILES.includes(file) || (!path.length && !whole)) die(`key must look like <${CONF_FILES.join('|')}>.<path>, e.g. policy.ship or agents.coder.model`)
   return [join(home, `${file}.json`), path]
 }
 
 function config() {
   const [sub, key, ...valueParts] = args
   if (sub === 'path') return console.log(home)
-  if (sub === 'list' || !sub) { for (const f of FILES) console.log(`# ${f}.json\n${JSON.stringify(readJson(join(home, `${f}.json`), {}), null, 2)}\n`); return }
-  const [file, path] = locate(key)
+  if (sub === 'list' || !sub) { for (const f of CONF_FILES) if (f !== 'architecture' || existsSync(join(home, `${f}.json`))) console.log(`# ${f}.json\n${JSON.stringify(readJson(join(home, `${f}.json`), {}), null, 2)}\n`); return }
+  const [file, path] = locate(key, sub === 'set')
   const data = readJson(file, {})
   if (sub === 'get') return console.log(JSON.stringify(path.reduce((o, k) => o?.[k], data), null, 2) ?? 'undefined')
   if (sub !== 'set') die('config list | path | get <key> | set <key> <value>')
   const raw = valueParts.join(' ')
   let value; try { value = JSON.parse(raw) } catch { value = raw }
+  if (!path.length && (typeof value !== 'object' || value === null || Array.isArray(value))) die(`set ${key} takes a whole JSON object`)
   const before = existsSync(file) ? readFileSync(file, 'utf8') : null
-  let o = data; for (const k of path.slice(0, -1)) o = (o[k] ??= {})
-  o[path.at(-1)] = value
-  writeJson(file, data)
+  let next = value
+  if (path.length) { let o = data; for (const k of path.slice(0, -1)) o = (o[k] ??= {}); o[path.at(-1)] = value; next = data }
+  writeJson(file, next)
   const err = validate()
   if (err) { before === null ? rmSync(file) : writeFileSync(file, before); die(`refused, config unchanged: ${err}`) }
   console.log(`${key} = ${JSON.stringify(value)}`)
   if (file.endsWith('agents.json')) sync()
+  if (file.endsWith('architecture.json')) console.log(`the repo's spec/ARCHITECTURE.md follows the map: \`${NAME} arch render --write\` once the user confirms it`)
+}
+
+/** spec/ARCHITECTURE.md, rendered from .skel/architecture.json in one fixed format; --write puts it in the repo beside .skel/. */
+function archCmd() {
+  if (args[0] !== 'render') die('arch render [--write]')
+  const conf = readJson(join(home, 'architecture.json'), null) ?? die(`no ${join(home, 'architecture.json')}: /${NAME}:setup proposes the map`)
+  const err = validate()
+  if (err) die(err)
+  const md = createRequire(import.meta.url)(src('workspace', 'skel-lib', 'arch.cjs')).render(conf)
+  if (!flags.has('--write')) return process.stdout.write(md)
+  const repo = dirname(home)
+  if (!existsSync(join(repo, '.git'))) die(`${repo} is not a git repo: run without --write and add the output to the repo as spec/ARCHITECTURE.md`)
+  step(`write ${join(repo, 'spec', 'ARCHITECTURE.md')} (the user commits it)`, () => { mkdirSync(join(repo, 'spec'), { recursive: true }); writeFileSync(join(repo, 'spec', 'ARCHITECTURE.md'), md) })
 }
 
 function doctor() {
@@ -357,6 +392,11 @@ function doctor() {
   }
   check(mode ? `sandbox: ${mode.mode} (${mode.why})` : 'sandbox available', mode?.ready, mode ? fixes[mode.mode] : (m.stderr || m.stdout).trim())
   if (mode?.mode === 'off') console.log('note sandbox off: snippets run in node:vm inside skel itself, which is not a security boundary')
+  // codegraph: the binary agents index their worktrees with, and the main clone's index (/skel:arch edges, F-dup).
+  if (readJson(join(home, 'policy.json'), {}).codegraph === true) {
+    check(`codegraph installed (policy.codegraph): ${join(R, 'bin', 'codegraph')} or on PATH`, existsSync(join(R, 'bin', 'codegraph')) || have('codegraph'), `\`${NAME} install --codegraph yes\``)
+    for (const [ws, repo] of Object.entries(locals)) check(`codegraph index in local ${ws} (${repo}/.codegraph)`, existsSync(join(String(repo), '.codegraph')), `\`codegraph init ${repo}\``)
+  } else console.log(`note codegraph off (policy.codegraph): agents get no code index; \`${NAME} install --codegraph yes\` connects it`)
   if (have('coder')) {
     // Agent sessions reach Delta only when Delta is signed in inside the workspace; otherwise no thread appears.
     for (const ws of remote) {
@@ -400,9 +440,11 @@ function localCmd() {
 function workspace() {
   const [sub, ws] = args
   if (sub !== 'setup' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(ws ?? '')) die('workspace setup <workspace>')
-  step(`install the agent scripts into ${ws}`, () => {
-    const tar = spawnSync('tar', ['-C', dirname(src('workspace', 'setup.sh')), '-c', '.'], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, COPYFILE_DISABLE: '1' } })
-    sh('coder', ['ssh', ws, '--', 'mkdir -p /tmp/skel && tar -C /tmp/skel -x && bash /tmp/skel/setup.sh'], { input: tar.stdout, stdio: ['pipe', 'inherit', 'inherit'] })
+  const codegraph = readJson(join(home, 'policy.json'), {}).codegraph === true
+  step(`install the agent scripts, skel-check and the design references into ${ws}${codegraph ? ', and codegraph (policy.codegraph)' : ''}`, () => {
+    const root = dirname(dirname(src('workspace', 'setup.sh')))
+    const tar = spawnSync('tar', ['-C', root, '-c', 'workspace', 'references'], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, COPYFILE_DISABLE: '1' } })
+    sh('coder', ['ssh', ws, '--', `rm -rf /tmp/skel && mkdir -p /tmp/skel && tar -C /tmp/skel -x && ${codegraph ? 'SKEL_CODEGRAPH=1 ' : ''}bash /tmp/skel/workspace/setup.sh`], { input: tar.stdout, stdio: ['pipe', 'inherit', 'inherit'] })
   })
 }
 
@@ -419,7 +461,7 @@ function describe() {
   if (!flags.has('--json') && !flags.has('--full')) return console.log(readFileSync(src('BRIEF.md'), 'utf8').trimEnd() + `\n\nThe long guide: \`${NAME} describe --full\`.`)
   if (!flags.has('--json')) return console.log(`${guide}\n## The method\n\nThe flow of a task: ${src('workflows', 'task.md')} (each step names the workflow to load). The method in pieces: ${src('references')}/ (contracts, branches, tester, gates, models, policy). The overview and the reasons: ${method}.`)
   const examples = Object.fromEntries(FILES.map((f) => [f, readJson(src('examples', NAME, `${f}.json`), {})]))
-  console.log(JSON.stringify({ name: NAME, home, runtime: R, method, files: examples, commands: ['install', 'uninstall', 'init', 'config', 'sync', 'doctor', 'code', 'workspace setup', 'local add', 'local remove', 'tracker key', 'describe'] }, null, 2))
+  console.log(JSON.stringify({ name: NAME, home, runtime: R, method, files: examples, commands: ['install', 'uninstall', 'init', 'config', 'arch render', 'sync', 'doctor', 'code', 'workspace setup', 'local add', 'local remove', 'tracker key', 'describe'] }, null, 2))
 }
 
 /** Code Mode: the snippet runs in the sandbox; `orch` calls (and the credentials) stay in this process tree. */
@@ -428,7 +470,7 @@ function code() {
   process.exit(r.status ?? 1)
 }
 
-const commands = { install, uninstall, init, config, sync, doctor, code, workspace, local: localCmd, tracker, describe }
+const commands = { install, uninstall, init, config, sync, doctor, code, workspace, local: localCmd, tracker, describe, arch: archCmd }
 if (!commands[cmd]) {
   console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//   ')).map((l) => l.slice(5)).join('\n'))
   process.exit(cmd === 'help' ? 0 : 1)

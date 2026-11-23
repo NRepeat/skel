@@ -32,6 +32,13 @@ prompt, the skeleton, and shipping the PR.
      `runtime: custom` and `cmd: "my-agent --prompt-file {prompt_file}"`.
    - How far "go" ships, the status rhythm and the reply language go in `policy.json`.
    - You can also tell the orchestrator in words with `/skel:config`.
+   - **codegraph** (`policy.codegraph`, asked at install): a local code index the agents search before
+     declaring a function; recommended.
+   - **Architecture map (optional):** the setup reads your tree, proposes modules and who may import
+     whom (preset `modular` for a new project, `fsd`, or `custom`), and on your yes writes
+     `.skel/architecture.json` and `spec/ARCHITECTURE.md`. That file is yours: commit it; tasks never
+     change it. `/skel:arch` then reports the repo against it (module sizes, erosion, cross-module
+     imports, cycles, IO in domain code, the trend since last time) and proposes fixes you choose from.
 5. **Prepare each workspace once.** A Coder workspace needs a clone of its repo in `~`, Claude Code
    and `gh` (both logged in); then run `skel workspace setup <workspace>`. A repo on this machine:
    `skel local add <name> <path>` (installs dtach and gh if missing).
@@ -50,7 +57,7 @@ on a running task resumes where it stopped.
 | Context | The orchestrator reads the issue, the project's DECISIONS.md and, if indexed, codegraph. | Nothing. |
 | Prompt | It writes the coder's prompt. `skel-critic` checks it against your words, `skel-gate` scores it. | Read it, then say **yes** or correct it. |
 | Phase | It picks the phase mechanically: any new exported function, module or type is **new logic**, and anything else is a **small fix**. | Nothing. |
-| Skeleton (new logic) | The skeleton agent (Opus) writes stubs, one-line contracts and an executable predicate per guarantee under `spec/`, plus the empty source files with one `@skel:begin/end` region per function, on its own branch `agent/<ID>-skeleton`. A script (`orch.check`) checks it first and sends failures back by itself; then a gate scores it, including whether the contracts compose. Or you write it yourself (section 3). | Review the diff and say **yes**, or tell it what to change. |
+| Skeleton (new logic) | The skeleton agent (Opus) writes stubs, one-line contracts and an executable predicate per guarantee under `spec/`, plus the empty source files with one `@skel:begin/end` region per function, on its own branch `agent/<ID>-skeleton`. It follows the signature rules (`references/functions.md`, `patterns.md`), reuses existing functions it finds, and keeps to the architecture map. A script (`orch.check`) checks all of that first and sends failures back by itself (warnings, such as a possible duplicate, go to the gate); then a gate scores it, including whether the contracts compose. Or you write it yourself (section 3). | Review the diff and say **yes**, or tell it what to change. |
 | Tests | The tester agent writes tests from the contract only, never from the code, at least one per stub. They must fail on the empty stubs (or on the base branch for a small fix). | Nothing. |
 | Code | The coder (Sonnet) starts from the frozen skeleton, writes only inside the regions, merges the tests and makes them green. It may not change `spec/` or the tests. When one looks wrong, it asks you. | Answer questions if any (see 4). |
 | Code gate | `orch.check` first: regions filled and intact, `spec/` frozen, signatures, every contract predicate run on the code with the counterexample it finds, the tests. A failure goes back to that component alone, up to 3 times, with no LLM. Then the LLM review (plus mutation score, complexity), at most 2 rounds. | Nothing, unless it comes back to you. |
@@ -85,10 +92,17 @@ or a plain sentence of what it should do. Write the text in your own language. O
 Typed signatures work in TypeScript (`function total(items: Item[]): number`), Go and Rust
 (`pub fn percent(code: &str) -> Result<u32, CodeError>` under a `///` doc) too.
 
+**You can just tell the orchestrator what the functions do.** Talk it through in the chat, as loosely
+as you like; it drafts the pseudocode for you to confirm, in the form above, with your names and
+wording, and every guess marked on its own line (`# ? assumed: amount is in cents`). Edit it or say yes;
+only the version you approve goes to the agent.
+
 Paste it in the chat, or write `.skel/tasks/<ID>/skeleton.pseudo.md`. When a function has no checkable
 guarantee, a vague one, an error without a name, or no signature, the agent does not guess. It proposes
-the exact line to add, for example `add "@ensures WHEN qty is 0 THEN total 0"?`. You accept, change or
-reject each one, and only what you accept goes in. A script then checks spec/ against your description
+the exact line to add, for example `add "@ensures WHEN qty is 0 THEN total 0"?`. The same happens when
+your description breaks a signature rule (say, five parameters, or a boolean flag): it proposes the fix
+and you decide; kept as written is fine too. You accept, change or reject each one, and only what you
+accept goes in. A script then checks spec/ against your description
 1:1: the same names, numbers of parameters, types, numbers of guarantees and error names. You approve
 the skeleton as usual.
 

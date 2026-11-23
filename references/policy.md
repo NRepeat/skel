@@ -43,6 +43,17 @@ stops going back to the agent and comes to the user (`exhausted`), like ai-funct
 The commands it runs per workspace: `projects.check.<workspace>.test` (else `npm test`, `go test ./...`
 or pytest, detected) and `.mutation` (none by default).
 
+`checks` (default `{}`): severity per skel-check rule id over its defaults (`functions.md`, `patterns.md`
+tables): `error` fails the check, `warn` is reported (`warnings`, to skel-gate), `off` drops it. The
+architecture rules A1–A8 take theirs from `architecture.json` `severity`.
+
+## codegraph
+
+`codegraph` (bool, default from the install answer): codegraph (MIT, github.com/colbymchenry/codegraph)
+for the coding agents. True: agent-run indexes each worktree, local agents get its MCP server from the
+runtime, Coder agents from `/etc/agent-mcp.json` (`skel workspace setup`), F-dup also searches the index,
+`/skel:arch` adds its edges. False: no index; a Coder workspace's own `/etc/agent-mcp.json` is left as is.
+
 ## Who writes the skeleton
 
 `agents.skeleton.mode`: `agent` (default) or `human`, set by `skel install --skeleton`, `/skel:setup` or

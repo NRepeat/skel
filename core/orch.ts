@@ -3,6 +3,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { appendFile, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -85,9 +86,19 @@ declare const orch: {
    * contract predicate run on the implementation, the project's tests, the mutation command if configured).
    * Run it before any LLM judge. On failure, notes is the rework text for exactly the failing components;
    * attempts counts failed checks per component, exhausted lists those at policy.checkAttempts (default 3):
-   * bring those to the user instead of another rework.
+   * bring those to the user instead of another rework. The skeleton stage also applies the signature rules
+   * (F-*, P-*: references/functions.md, patterns.md) and, with .skel/architecture.json, both stages the
+   * architecture rules A1-A8 (references/architecture.md); each is filed by severity (policy.checks,
+   * architecture.severity): failures, or warnings, which never fail the check and go to skel-gate.
    */
-  check(input: { workspace: string; id: string; stage: 'skeleton' | 'code' }): Promise<{ passed: boolean; failures: { component: string; rule: string; detail: string; counterexample?: string }[]; skipped: string[]; checked: string[]; mutation?: string; attempts: Record<string, number>; exhausted: string[]; notes: string | null }>
+  check(input: { workspace: string; id: string; stage: 'skeleton' | 'code' }): Promise<{ passed: boolean; failures: { component: string; rule: string; detail: string; counterexample?: string }[]; warnings: { component: string; rule: string; detail: string }[]; skipped: string[]; checked: string[]; mutation?: string; attempts: Record<string, number>; exhausted: string[]; notes: string | null }>
+  /**
+   * The architecture report over a whole repo (/skel:arch), from .skel/architecture.json: per module files,
+   * lines, functions and erosion (CC>10 share, approximate CC), the module edges, cycles, violations per
+   * rule (A1 deep imports, A4 IO in domain/, …), and the trend against the last report (kept in
+   * <SKEL_HOME>/arch/last.json). It proposes; it changes no code. repo: the clone's folder (Coder only).
+   */
+  arch(input: { workspace: string; repo?: string }): Promise<{ at: string; commit: string | null; preset: string; modules: { name: string; kind: string; files: number; lines: number; functions: number; erosion: number }[]; edges: { from: string; to: string; imports: number }[]; cycles: string[][]; violations: Record<string, { file: string | null; detail: string }[]>; counts: Record<string, number>; trend: null | { since: string; modules: unknown[]; edges: number; cycles: number; violations: Record<string, number> } }>
   /** The user's own skeleton description (human mode), <SKEL_HOME>/tasks/<id>/skeleton.pseudo.md: read it (null when none), or save text word for word. */
   pseudo(input: { id: string; text?: string }): Promise<string | null>
   /**
@@ -282,7 +293,7 @@ summary.md MUST contain a section "## Verification" that lists every check: the 
  * Skeleton coding (after "Skeleton Coding", arXiv 2610.38214, and the spec/ + INVARIANTS.md layout
  * of strands-labs/ai-functions): structure as code first, reviewed by the user, implementation after.
  */
-export const skeletonRule = (id: string, pseudo: string | null = null, language = 'English') => `${pseudo === null ? '' : `
+export const skeletonRule = (id: string, pseudo: string | null = null, language = 'English', refs = REFS) => `${pseudo === null ? '' : `
 ## The user wrote this skeleton (human mode): formalize it, decide nothing
 Below is the user's own description of the functions, in any of three forms per function: pseudocode
 \`name(a, b) -> result\` with @requires / @ensures / @raises lines; a typed signature in the project's language
@@ -302,6 +313,9 @@ only the keywords @requires, @ensures, @raises are fixed.
   and stop. The answer holds the accepted description: formalize exactly that.
 - skel-check compares spec/ with the accepted description 1:1: names, arity, types where given, the number
   of @requires and @ensures, the error names.
+- The design rules and the architecture map below hold here too, but never override the description: where it
+  breaks one, add a numbered proposal to the same question.md (e.g. \`4. send: 5 parameters (F-params): group
+  from/to into Trip?\`). Kept as written -> \`why: <rule id> the user's description\` on its contract line.
 
 ### The user's description
 ${pseudo.trim()}
@@ -315,6 +329,17 @@ later the code against it. Write it as code, commit it, and stop.
 - Only what this change adds or changes. The smallest structure that solves the task: no class where a function
   does, no layer for one call site, no speculative options. Expose intermediate values in the signatures, so
   each component can be tested on its own.
+- Design rules: read ${refs}/functions.md before writing any stub, and ${refs}/patterns.md when a structure
+  choice comes up (variants, events, wrapping an API, history, trees). skel-check enforces their [check] rules.
+  On the contract line: \`pattern: <name>\` for a pattern you use; \`atomic:\`, \`port: <system>\` for their
+  exceptions; \`why: <rule id> <reason>\` to break one rule on purpose.
+- Reuse first: before declaring a function, search the code for one that already does it (codegraph when it is
+  available: \`codegraph query <name>\` or its MCP tools; else grep). Then on its contract line: \`reuses:
+  <path#symbol>\` (and no new stub for it), or \`new: <why nothing existing fits>\`.
+- Architecture: when the repo has spec/ARCHITECTURE.md (${refs}/architecture.md), each stub file starts with
+  \`// @skel:module <name>\` (\`#\` in Python) and lives in that module; other modules only through their public
+  surface; domain/ imports no IO. A new module or a dependency the map does not allow is the user's call: ask
+  in question.md, never add it, and never edit spec/ARCHITECTURE.md.
 - Prose minimal: the model describes as little as it can; the predicate is the truth. Each function's doc is
   one line (what + why), @param/@returns a few words, @throws EVERY error it can raise (named, declared in the
   skeleton), and Ensures: one line each, "WHEN <situation> THEN <result>". Detailed prose lowers the
@@ -474,6 +499,10 @@ export const DEFAULT_POLICY = {
   sandbox: 'auto',
   // orch.check failures per component before it goes to the user instead of another rework (ai-functions max_attempts).
   checkAttempts: 3,
+  // skel-check rule severities over the defaults (F-split, F-primitive, F-name, F-iface1, F-dup, P-variants warn; the rest error).
+  checks: {} as Record<string, 'error' | 'warn' | 'off'>,
+  // codegraph (MIT, github.com/colbymchenry/codegraph) for the coding agents: index per worktree + its MCP server.
+  codegraph: false,
 }
 type AgentRole = 'skeleton' | 'coder' | 'tester' | 'critic' | 'gate' | 'reviewer'
 // mode (skeleton only): 'agent' designs the skeleton; 'human' = the user describes the functions, the agent only formalizes.
@@ -558,6 +587,14 @@ export async function inboxScope(): Promise<{ workspaces: Set<string>; owns: (id
 
 /** The agent scripts (agent-run, …) for the local backend ship next to this code, once per machine. */
 const SCRIPTS = fileURLToPath(new URL('../bin', import.meta.url))
+/**
+ * The design references the skeleton agent reads (functions.md, patterns.md, architecture.md): the installed
+ * runtime's references/ for a local agent; on a Coder workspace, the copy `skel workspace setup` puts beside skel-check.
+ */
+const REFS = fileURLToPath(new URL('../references', import.meta.url))
+const CODER_REFS = '/usr/local/bin/skel-lib'
+/** The codegraph MCP server config `skel install --codegraph yes` writes into the runtime. */
+const CODEGRAPH_MCP = fileURLToPath(new URL('../codegraph-mcp.json', import.meta.url))
 
 export async function loadConfig(): Promise<any> {
   const home = skelHome()
@@ -576,6 +613,10 @@ export async function loadConfig(): Promise<any> {
   if (typeof policy.agentLanguage !== 'string' || !/^[A-Za-z][A-Za-z ()-]{1,30}$/.test(policy.agentLanguage)) throw new Error('policy.agentLanguage must be a language name')
   if (!['auto', 'docker', 'deno', 'off'].includes(policy.sandbox)) throw new Error('policy.sandbox must be auto, docker, deno or off')
   if (!Number.isInteger(policy.checkAttempts) || policy.checkAttempts < 1 || policy.checkAttempts > 10) throw new Error('policy.checkAttempts must be an integer 1..10')
+  if (!isPlain(policy.checks)) throw new Error('policy.checks must be an object: { <rule id>: "error" | "warn" | "off" }')
+  for (const [k, v] of Object.entries(policy.checks)) if (!CHECK_RULES.includes(k) || !SEVERITIES.includes(v as string))
+    throw new Error(`policy.checks.${k}: rule ids ${CHECK_RULES.join(', ')}; each "error", "warn" or "off"`)
+  if (typeof policy.codegraph !== 'boolean') throw new Error('policy.codegraph must be true or false')
   // projects.json check: { <workspace>: { test?, mutation? } }, shell commands skel-check runs in the worktree.
   for (const [ws, c] of Object.entries(projects.check ?? {}) as [string, any][])
     for (const k of Object.keys(c ?? {})) if (!['test', 'mutation'].includes(k) || typeof c[k] !== 'string' || /[\n\r]/.test(c[k]))
@@ -597,7 +638,52 @@ export async function loadConfig(): Promise<any> {
   }
   const tracker = { ...DEFAULT_TRACKER, ...trackerFile, states: { ...DEFAULT_TRACKER.states, ...trackerFile.states } }
   if (!['linear', 'github', 'none'].includes(tracker.adapter)) throw new Error('tracker.adapter must be linear, github or none')
-  return { ...projects, agents, tracker, policy }
+  // Optional: absent = no architecture checks. `skel init` never writes it; /skel:setup proposes it.
+  const archText = await readFile(join(home, 'architecture.json'), 'utf8').catch(() => null)
+  const architecture = archText === null ? null : validateArchitecture(JSON.parse(archText))
+  return { ...projects, agents, tracker, policy, architecture }
+}
+
+/** The signature rules skel-check knows (workspace/skel-lib/rules.cjs DEFAULTS; a test keeps them in step). */
+export const CHECK_RULES = ['F-params', 'F-flag', 'F-mutate', 'F-split', 'F-cqs', 'F-name', 'F-sentinel', 'F-iface1', 'F-magic',
+  'F-primitive', 'F-tuple', 'F-collection', 'F-field', 'F-dup', 'P-named', 'P-known', 'P-variants']
+const ARCH_RULES = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8']
+const SEVERITIES = ['error', 'warn', 'off']
+/** .skel/architecture.json (references/architecture.md): every key checked, unknown ones refused. */
+export function validateArchitecture(input: unknown): Record<string, any> {
+  const bad = (m: string): never => { throw new Error(`architecture.${m}`) }
+  if (!isPlain(input)) bad('json must be an object')
+  const { _note, ...a } = input as Record<string, any>
+  const keys = ['preset', 'modules', 'allowedDeps', 'ioImports', 'domainGlobs', 'severity', 'shared', 'app', 'layers', 'root', 'modulesDir']
+  for (const k of Object.keys(a)) if (!keys.includes(k)) bad(`${k}: unknown key (${keys.join(', ')})`)
+  if (!['modular', 'fsd', 'custom'].includes(a.preset)) bad('preset must be modular, fsd or custom')
+  const rel = (p: unknown) => typeof p === 'string' && /^[A-Za-z0-9_.@*-][A-Za-z0-9_./@*-]*$/.test(p) && !p.split('/').includes('..')
+  const paths = (k: string) => { if (a[k] !== undefined && !(Array.isArray(a[k]) && a[k].every(rel))) bad(`${k} must be a list of repo-relative paths`) }
+  for (const k of ['shared', 'app', 'domainGlobs']) paths(k)
+  for (const k of ['root', 'modulesDir']) if (a[k] !== undefined && !rel(a[k])) bad(`${k} must be a repo-relative path`)
+  const modules = a.modules ?? []
+  if (!Array.isArray(modules)) bad('modules must be a list of { name, path, surface? }')
+  if (a.preset === 'fsd' && modules.length) bad('modules: the fsd preset takes layers, not modules')
+  const names = new Set<string>()
+  for (const m of modules) {
+    if (!isPlain(m) || Object.keys(m).some((k) => !['name', 'path', 'surface'].includes(k))) bad('modules: each is { name, path, surface? }')
+    if (typeof m.name !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,40}$/i.test(m.name) || ['shared', 'app'].includes(m.name)) bad(`modules: bad name ${JSON.stringify(m.name)}`)
+    if (names.has(m.name)) bad(`modules: ${m.name} twice`)
+    names.add(m.name)
+    if (!rel(m.path) || (m.surface !== undefined && !rel(m.surface))) bad(`modules.${m.name}: path and surface are repo-relative paths`)
+  }
+  if (a.layers !== undefined && (a.preset !== 'fsd' || !Array.isArray(a.layers) || !a.layers.every((l: any) => isPlain(l) && typeof l.name === 'string' && rel(l.path))))
+    bad('layers: fsd only, a list of { name, path } from the top layer down')
+  if (a.allowedDeps !== undefined) {
+    if (!isPlain(a.allowedDeps)) bad('allowedDeps must map a module to the modules it may import')
+    for (const [k, v] of Object.entries(a.allowedDeps)) if (!names.has(k) || !Array.isArray(v) || !v.every((x) => names.has(x) || x === 'shared'))
+      bad(`allowedDeps.${k}: a declared module -> a list of declared modules`)
+  }
+  if (a.ioImports !== undefined && !(isPlain(a.ioImports) && Object.entries(a.ioImports).every(([k, v]) => ['ts', 'py', 'go', 'rs'].includes(k) && Array.isArray(v) && v.every((x) => typeof x === 'string' && x.length < 100))))
+    bad('ioImports: { ts|py|go|rs: [package names] }, added to the built-in IO list')
+  if (a.severity !== undefined && !(isPlain(a.severity) && Object.entries(a.severity).every(([k, v]) => ARCH_RULES.includes(k) && SEVERITIES.includes(v as string))))
+    bad(`severity: { ${ARCH_RULES.join('|')}: "error" | "warn" | "off" }`)
+  return a
 }
 
 const DELTA = process.platform === 'darwin'
@@ -675,6 +761,9 @@ async function runCheck({ workspace, id, stage }: any = {}, record: boolean) {
   const args = [stage, '--dir', `agents/${agent}`, '--base', base]
   if (stage === 'skeleton') args.push('--summary', `.agents/${agent}/summary.md`)
   else args.push('--skeleton', skeletonBranch(id), '--tests', testsBranch(id))
+  // The project's rule severities and architecture map travel with the call: the worktree may have no .skel/.
+  args.push('--checks', JSON.stringify(cfg.policy.checks))
+  if (cfg.architecture) args.push('--arch', JSON.stringify(cfg.architecture))
   const commands = cfg.check?.[workspace] ?? {}
   if (commands.test) args.push('--test', commands.test)
   if (commands.mutation) args.push('--mutation', commands.mutation)
@@ -694,6 +783,24 @@ async function runCheck({ workspace, id, stage }: any = {}, record: boolean) {
   const exhausted = Object.entries(attempts).filter(([c, n]) => failing.has(c) && n >= cfg.policy.checkAttempts).map(([c]) => c)
   if (record) await writeState(id, { checks: { [stage]: { passed: r.passed, at: new Date().toISOString(), failures: r.failures.length, attempts } } })
   return { ...r, attempts, exhausted, notes: checkNotes(stage, r.failures) }
+}
+
+/**
+ * orch.arch: the architecture report over a whole repo (skel-check arch, where the code is), and the trend
+ * against the last one, kept per workspace in <SKEL_HOME>/arch/last.json. save: false in the read door.
+ */
+async function runArch({ workspace, repo }: any = {}, save: boolean) {
+  name('workspace', workspace)
+  const cfg = await loadConfig()
+  if (!cfg.architecture) throw new Error('no architecture map: /skel:setup proposes one (.skel/architecture.json via `skel config set architecture.…`)')
+  const dir = (await localRepo(workspace)) ?? (repo !== undefined ? `/home/coder/${name('repo', repo)}` : null)
+  if (!dir) throw new Error(`repo: the clone's folder in ${workspace}'s home`)
+  const report = JSON.parse(await ssh(workspace, ['skel-check', 'arch', '--dir', dir, '--arch', JSON.stringify(cfg.architecture)]))
+  const file = join(skelHome(), 'arch', 'last.json')
+  const all = JSON.parse(await readFile(file, 'utf8').catch(() => '{}'))
+  const trend = createRequire(import.meta.url)('../workspace/skel-lib/arch.cjs').trend(report, all[workspace] ?? null)
+  if (save) { await mkdir(dirname(file), { recursive: true }); all[workspace] = report; await writeFile(file, JSON.stringify(all, null, 2) + '\n') }
+  return { ...report, trend }
 }
 
 /** The skeleton's commit, or null when this task has no skeleton agent (a small fix). */
@@ -800,6 +907,9 @@ export const orch: Record<string, (input?: any) => Promise<unknown>> = {
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,60}$/.test(m)) throw new Error(`invalid model: ${JSON.stringify(m)}`)
     env.push(`AGENT_MODEL=${m}`, `AGENT_RUNTIME=${agent.runtime}`, `AGENT_LANGUAGE=${policy.agentLanguage}`)
     if (agent.effort) env.push(`AGENT_EFFORT=${agent.effort}`)
+    // codegraph only when the policy says so: its MCP server from the runtime (local), the index per worktree.
+    if (!policy.codegraph) env.push('AGENT_CODEGRAPH=0')
+    else if (localPath && existsSync(CODEGRAPH_MCP)) env.push(`AGENT_MCP_CONFIG=${CODEGRAPH_MCP}`)
     if (agent.runtime === 'custom') env.push(`AGENT_CMD=${agent.cmd}`)
     // Decorators: the user's instructions for this role, and the repo's own SKEL.md.
     const decor = `
@@ -823,7 +933,8 @@ If the repository has SKEL.md at its root, read it before you start and follow i
     const pseudo = human ? await orch.pseudo({ id }) as string | null : null
     if (human && !pseudo) throw new Error(`human mode: no description from the user yet; save it word for word with pseudo({ id: '${id}', text }) or pass pseudo`)
     const { pseudo: _drop, ...rest } = input
-    return orch.run({ ...rest, role: 'skeleton', id: `${id}-skeleton`, rule: (i: string) => skeletonRule(i, pseudo, cfg.policy.agentLanguage) })
+    const refs = (await localRepo(name('workspace', input.workspace))) ? REFS : CODER_REFS
+    return orch.run({ ...rest, role: 'skeleton', id: `${id}-skeleton`, rule: (i: string) => skeletonRule(i, pseudo, cfg.policy.agentLanguage, refs) })
   },
 
   async pseudo({ id, text } = {}) {
@@ -837,6 +948,7 @@ If the repository has SKEL.md at its root, read it before you start and follow i
   },
 
   check: (input) => runCheck(input, true),
+  arch: (input) => runArch(input, true),
 
   async approve({ workspace, id, task, parts, repo, base, model }) {
     name('id', id)
@@ -1096,6 +1208,7 @@ export const orchRead: typeof orch = {
   },
   // The mechanical gate changes nothing in the worktree; here it does not count attempts either.
   check: (input) => runCheck(input, false),
+  arch: (input) => runArch(input, false),
   async pseudo(input = {}) {
     if (input.text !== undefined) throw new Error('the read-only door cannot change the description')
     return orch.pseudo({ id: input.id })
@@ -1123,7 +1236,9 @@ declare const orch: {
   /** The task's state (phase, agents, rounds per gate, verdicts, pr, links); { id } when there is none. Read only. */
   state(input: { id: string }): Promise<Record<string, any>>
   /** The mechanical gate (skel-check) on <id>-skeleton (stage skeleton) or <id> (stage code): what a script verified, so do not re-score it. Counts nothing here. */
-  check(input: { workspace: string; id: string; stage: 'skeleton' | 'code' }): Promise<{ passed: boolean; failures: { component: string; rule: string; detail: string; counterexample?: string }[]; skipped: string[]; checked: string[]; attempts: Record<string, number>; exhausted: string[]; notes: string | null }>
+  check(input: { workspace: string; id: string; stage: 'skeleton' | 'code' }): Promise<{ passed: boolean; failures: { component: string; rule: string; detail: string; counterexample?: string }[]; warnings: { component: string; rule: string; detail: string }[]; skipped: string[]; checked: string[]; attempts: Record<string, number>; exhausted: string[]; notes: string | null }>
+  /** The architecture report and its trend (does not store it here). */
+  arch(input: { workspace: string; repo?: string }): Promise<Record<string, any>>
   /** The user's own skeleton description (human mode), or null. */
   pseudo(input: { id: string }): Promise<string | null>
 }

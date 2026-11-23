@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 
@@ -35,6 +36,9 @@ const rules = (r: { failures: { rule: string }[] }) => r.failures.map((f) => f.r
 
 const STUB = `/** Raised when the code is not NAME-<percent>. */
 export declare class InvalidCode extends Error {}
+
+/** A whole amount, in percent. */
+export declare const PERCENT_BASE: 100
 
 /**
  * Parse a discount code.
@@ -73,6 +77,7 @@ export const applyCode = contract<typeof Spec.applyCode>({
 })
 `
 const SKELETON_IMPL = `export class InvalidCode extends Error {}
+export const PERCENT_BASE = 100
 
 // @skel:begin parseCode
 export function parseCode(code) {
@@ -88,6 +93,7 @@ export function applyCode(amount, code) {
 `
 const IMPL = (apply = 'return Math.round(amount * (100 - parseCode(code).percent) / 100)') => `import { strict } from 'node:assert'
 export class InvalidCode extends Error {}
+export const PERCENT_BASE = 100
 
 // @skel:begin parseCode
 export function parseCode(code) {
@@ -448,6 +454,223 @@ test('_skel.ts contract helper: ensures and throws pass and fail, with the count
   const fc = { tuple: (...a: unknown[]) => a, sample: () => [['b'], ['c=2']] }
   const sampled = contract({ examples: [], arbitraries: () => [1], ensures: [['WHEN text has = THEN one item', (r: any, t: string) => !t.includes('=') || r.items.length === 1]] })
   assert.deepEqual((await run({ parse: () => ({ items: [] }) }, { parse: sampled }, { fc })).map((f: any) => f.counterexample), ['["c=2"]'])
+})
+
+// ---- signature rules (references/functions.md, patterns.md [check] tables) ----------------------
+/** The F-/P- findings on one stub file: [failing rules, warning rules]. */
+function signature(files: Record<string, string>, args: string[] = []) {
+  const r = repo({ 'README.md': 'x' })
+  r.git('checkout', '-qb', 'agent/S-1-skeleton')
+  r.write(files)
+  const res = check(r.d, ['skeleton', '--base', 'main', ...args]) as any
+  const fp = (l: { rule: string }[]) => l.map((f) => f.rule).filter((x) => /^[FP]-/.test(x)).sort()
+  return [fp(res.failures), fp(res.warnings)]
+}
+const ts = (body: string) => ({ 'spec/src/x.d.ts': body })
+const fn = (doc: string, sig: string) => `/**\n * ${doc.split('\n').join('\n * ')}\n */\nexport declare function ${sig}\n`
+
+test('signature rules, TypeScript: each [check] rule fails on its smell and passes on the fix', () => {
+  const cases: [string, string, string, 'error' | 'warn'][] = [
+    ['F-params', fn('Quote a trip.', 'quote(from: string, to: string, adults: number, kids: number, cur: string): number'), fn('Quote a trip.', 'quote(trip: Trip): number') + 'export type Trip = { readonly from: string }\n', 'error'],
+    ['F-flag', fn('Send a message.', 'send(msg: string, urgent: boolean): void'), fn('Show or hide.', 'setVisible(v: boolean): void'), 'error'],
+    ['F-mutate', fn('Fill the list.\n@param list — filled in place', 'fill(list: string[]): void'), fn('Build the list.', 'build(): readonly string[]'), 'error'],
+    ['F-split', fn('Two jobs.', 'saveAndNotify(order: string): void'), fn('Price.\nEnsures:\n  WHEN qty is 0 THEN total 0\n  WHEN qty is n THEN total n * unit', 'total(qty: number, unit: number): number'), 'warn'],
+    ['F-cqs', fn('Next ticket.\nEnsures:\n  WHEN called THEN increments the counter', 'nextTicket(): number'), fn('Next ticket. atomic: claim\nEnsures:\n  WHEN called THEN increments the counter', 'nextTicket(): number'), 'error'],
+    ['F-name', fn('Something.', 'processData(x: string): string'), fn('Parse an order.', 'parseOrder(x: string): string'), 'warn'],
+    ['F-sentinel', fn('Position of s.\n@returns -1 if not found', 'indexOf(s: string): number'), fn('Item by key.\nEnsures:\n  WHEN key is missing THEN undefined', 'find(key: string): string | undefined'), 'error'],
+    ['F-iface1', '/** A key-value store. */\nexport interface Store { get(k: string): string }\n', '/** A key-value store. port: redis */\nexport interface Store { get(k: string): string }\n', 'warn'],
+    ['F-magic', fn('Retry.\nEnsures:\n  WHEN attempts exceed 3 THEN gives up', 'retry(attempts: number): void'), '/** Retries allowed. */\nexport declare const MAX_ATTEMPTS: 3\n' + fn('Retry.\nEnsures:\n  WHEN attempts exceed 3 THEN gives up', 'retry(attempts: number): void'), 'error'],
+    ['F-primitive', ['a', 'b', 'c'].map((n) => fn('Order.', `${n}(customerId: string): void`)).join(''), ['a', 'b'].map((n) => fn('Order.', `${n}(customerId: string): void`)).join(''), 'warn'],
+    ['F-tuple', fn('Name and age.', 'person(): [string, number]'), fn('A point.', 'point(): [number, number]'), 'error'],
+    ['F-collection', '/** A cart. */\nexport declare class Cart {\n  items(): string[]\n}\n', '/** A cart. */\nexport declare class Cart {\n  items(): readonly string[]\n}\n', 'error'],
+    ['F-field', '/** A cart. */\nexport declare class Cart {\n  total: number\n}\n', '/** A cart. */\nexport declare class Cart {\n  readonly total: number\n}\n', 'error'],
+    ['P-named', '/** Makes prices. */\nexport declare class PriceFactory {\n  readonly kind: string\n}\n', '/** Makes prices. pattern: factory-method */\nexport declare class PriceFactory {\n  readonly kind: string\n}\n', 'error'],
+    ['P-known', fn('One instance. pattern: singleton', 'instance(): number'), fn('Undo. pattern: command', 'undo(): void'), 'error'],
+  ]
+  for (const [rule, bad, good, sev] of cases) {
+    const [f, w] = signature(ts(bad))
+    assert.deepEqual(sev === 'error' ? f : w, [rule], `${rule} on its smell: failures ${f}, warnings ${w}`)
+    assert.deepEqual(signature(ts(good)), [[], []], `${rule}: the fix passes`)
+  }
+  // P-variants: a strategy needs three variants in spec/ (two also clear F-iface1).
+  const rule = '/** A pricing rule. pattern: strategy */\nexport interface PricingRule { price(o: number): number }\n'
+  const impl = (n: string) => `/** ${n}. */\nexport declare class ${n} implements PricingRule {\n  price(o: number): number\n}\n`
+  assert.deepEqual(signature(ts(rule + impl('Flat') + impl('Tiered'))), [[], ['P-variants']])
+  assert.deepEqual(signature(ts(rule + impl('Flat') + impl('Tiered') + impl('Bulk'))), [[], []])
+  // `why: <rule>` on the contract line waives that rule there, and only that one.
+  assert.deepEqual(signature(ts(fn('Send. why: F-flag the wire protocol has the bit', 'send(msg: string, urgent: boolean, a: string, b: string, c: string): void'))), [['F-params'], []])
+})
+
+test('signature rules, Python / Go / Rust: params, flag, tuple, magic number, vague name', () => {
+  const want = [['F-flag', 'F-magic', 'F-params', 'F-tuple'], ['F-name']]
+  assert.deepEqual(signature({ 'spec/pkg/x_contract.py': `def quote(a: str, b: str, c: int, d: int, e: str) -> tuple[str, int]:
+    """Quote; WHEN retries exceed 3 THEN stop."""
+    ...
+
+
+def send(msg: str, urgent: bool) -> None:
+    """Send."""
+    ...
+
+
+def process_data(x: str) -> str:
+    """X."""
+    ...
+` }), want)
+  assert.deepEqual(signature({ 'spec/pkg/x.go': `package pkg
+
+// Quote prices; WHEN retries exceed 3 THEN stop.
+func Quote(a string, b string, c int, d int, e string) (string, int) { panic("skeleton") }
+
+// Send sends.
+func Send(msg string, urgent bool) error { panic("skeleton") }
+
+// ProcessData does it.
+func ProcessData(x string) (string, error) { panic("skeleton") }
+` }), want)
+  assert.deepEqual(signature({ 'spec/src/x.rs': `/// Quote; WHEN retries exceed 3 THEN stop.
+pub fn quote(a: &str, b: &str, c: u32, d: u32, e: &str) -> (String, u32) { todo!("skeleton") }
+
+/// Send.
+pub fn send(msg: &str, urgent: bool) -> Result<(), SendError> { todo!("skeleton") }
+
+/// X.
+pub fn process_data(x: &str) -> String { todo!("skeleton") }
+` }), want)
+})
+
+test('signature rules: policy checks override the severity (flag, worktree .skel/policy.json); unknown patterns stay in step with patterns.md', () => {
+  const bad = ts(fn('Send.', 'send(msg: string, urgent: boolean, a: string, b: string, c: string): void'))
+  assert.deepEqual(signature(bad), [['F-flag', 'F-params'], []])
+  assert.deepEqual(signature(bad, ['--checks', JSON.stringify({ 'F-flag': 'off', 'F-params': 'warn' })]), [[], ['F-params']])
+  assert.deepEqual(signature({ ...bad, '.skel/policy.json': JSON.stringify({ checks: { 'F-flag': 'warn' } }) }), [['F-params'], ['F-flag']])
+  const { PATTERNS } = createRequire(import.meta.url)(join(LIB, 'rules.cjs'))
+  const headings = [...readFileSync(new URL('../references/patterns.md', import.meta.url), 'utf8').matchAll(/^### ([\w-]+) —/gm)].map((m) => m[1])
+  assert.deepEqual(PATTERNS, headings)
+})
+
+test('F-dup (warning): a new stub matching an existing exported function by name or typed signature; reuses:/new: settle it', () => {
+  const r = repo({ 'src/money.ts': 'export function formatPrice(amount: number, currency: string): string { return "" }\nexport const parse_code = (code: string): number => 1\nfunction hidden(a: number, b: string): string { return "" }\n' })
+  r.git('checkout', '-qb', 'agent/D-2-skeleton')
+  const dup = (stub: string, at = 'spec/src/cart.d.ts') => { r.write({ [at]: stub }); return (check(r.d, ['skeleton', '--base', 'main']) as any).warnings.filter((w: any) => w.rule === 'F-dup').map((w: any) => w.detail.split(' already')[0]) }
+  assert.deepEqual(dup(fn('Price label.', 'formatPrice(total: number, cur: string): string')), ['src/money.ts#formatPrice'])
+  assert.deepEqual(dup(fn('Label.', 'toLabel(n: number, c: string): string')), ['src/money.ts#formatPrice'])
+  assert.deepEqual(dup(fn('Code.', 'parseCode(code: string): number')), ['src/money.ts#parse_code'])
+  assert.deepEqual(dup(fn('Label. reuses: src/money.ts#formatPrice', 'toLabel(n: number, c: string): string')), [])
+  assert.deepEqual(dup(fn('Label. new: needs the locale', 'toLabel(n: number, c: string): string')), [])
+  assert.deepEqual(dup(fn('One arg.', 'shout(s: string): string')), [], 'a lone primitive signature matches too much to mean anything')
+  r.write({ 'spec/src/cart.d.ts': null })
+  assert.deepEqual(dup(fn('Price label.', 'formatPrice(amount: number, currency: string): string'), 'spec/src/money.d.ts'), [], 'the file a stub mirrors is the one it changes')
+})
+
+// ---- architecture (references/architecture.md) ---------------------------------------------------
+const MAP = { preset: 'modular', modules: [{ name: 'pricing', path: 'src/modules/pricing' }, { name: 'orders', path: 'src/modules/orders' }], allowedDeps: { orders: ['pricing'], pricing: [] } }
+const ERODED = {
+  'src/modules/pricing/index.ts': "export * from './domain/price'\n",
+  'src/modules/pricing/domain/price.ts': "import { readFileSync } from 'node:fs'\nimport { order } from '../../orders'\nexport const price = (n: number) => n\n",
+  'src/modules/orders/index.ts': "export * from './checkout/place'\n",
+  'src/modules/orders/checkout/place.ts': "import { price } from '../../pricing/domain/price'\nimport { boot } from '../../../app/main'\nexport const order = () => price(1)\n",
+  'src/modules/orders/cart/add.ts': "import { order } from '../checkout/place'\nexport const add = () => order()\n",
+  'src/modules/billing/bill.ts': "export const bill = 1\n",
+  'src/shared/money.ts': "import { order } from '../modules/orders'\nexport const m = 1\n",
+  'src/app/main.ts': "import { order } from '../modules/orders'\nexport const boot = () => order()\n",
+}
+const archOf = (d: string, map: unknown = MAP) => {
+  const r = spawnSync('node', [CHECK, 'arch', '--dir', d, '--arch', JSON.stringify(map)], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  return JSON.parse(r.stdout)
+}
+
+test('architecture report: A1 deep import, A2 cycle, A3, A4 IO in domain, A5, A6 (warning), A7 undeclared, A8; clean once fixed', () => {
+  const r = repo(ERODED)
+  const rep = archOf(r.d)
+  assert.deepEqual(rep.counts, { A1: 1, A2: 1, A3: 1, A4: 1, A5: 1, A6: 1, A7: 1, A8: 1 })
+  assert.match(rep.violations.A1[0].detail, /deep import into pricing: \.\.\/\.\.\/pricing\/domain\/price/)
+  assert.deepEqual(rep.cycles, [['orders', 'pricing']])
+  assert.equal(rep.violations.A4[0].file, 'src/modules/pricing/domain/price.ts')
+  assert.deepEqual(rep.edges.map((e: any) => `${e.from}->${e.to}`).sort(), ['orders->pricing', 'pricing->orders'])
+  assert.ok(rep.modules.find((m: any) => m.name === 'orders').files === 3)
+  r.write({
+    'src/modules/pricing/domain/price.ts': 'export const price = (n: number) => n\n',
+    'src/modules/orders/checkout/place.ts': "import { price } from '../../pricing'\nexport const order = () => price(1)\n",
+    'src/modules/orders/cart/add.ts': "import { order } from '..'\nexport const add = () => order()\n",
+    'src/modules/billing/bill.ts': null, 'src/shared/money.ts': 'export const m = 1\n',
+  })
+  assert.deepEqual(archOf(r.d).counts, {})
+  // fsd: only downward, no slice -> slice of one layer.
+  const f = repo({ 'src/features/cart/a.ts': "import { x } from '../../widgets/menu/m'\nimport { y } from '../wishlist/w'\nimport { z } from '../../entities/ring/r'\n", 'src/widgets/menu/m.ts': '', 'src/features/wishlist/w.ts': '', 'src/entities/ring/r.ts': '' })
+  assert.deepEqual(archOf(f.d, { preset: 'fsd' }).violations.A8.map((v: any) => v.detail.split(' (')[0]), ['features/cart imports widgets/menu', 'features/cart imports features/wishlist'])
+})
+
+test('architecture in the stages: each stub declares its module (A7); the code stage checks the diff, severity overrides apply', () => {
+  const map = { preset: 'custom', modules: [{ name: 'discount', path: 'src' }] }
+  const r = repo({ 'package.json': '{"type":"module"}' })
+  r.git('checkout', '-qb', 'agent/A-1-skeleton')
+  r.write(skeletonFiles())
+  const sk = ['skeleton', '--base', 'main', '--arch', JSON.stringify(map)]
+  assert.deepEqual(check(r.d, sk).failures.map((f) => [f.component, f.rule]), [['spec/src/discount.d.ts', 'A7']])
+  r.write({ 'spec/src/discount.d.ts': '// @skel:module pricing\n' + STUB })
+  assert.match(check(r.d, sk).failures[0].detail, /module "pricing" is not declared/)
+  r.write({ 'spec/src/discount.d.ts': '// @skel:module discount\n' + STUB })
+  assert.deepEqual(check(r.d, sk).failures, [])
+  r.write({ 'spec/ARCHITECTURE.md': '# mine\n' })
+  assert.deepEqual(rules(check(r.d, sk)), ['architecture-doc'])
+  r.write({ 'spec/ARCHITECTURE.md': null })
+  // Code stage: an IO import in a domain file the change adds; then the same as a warning.
+  r.git('checkout', '-qb', 'agent/A-1')
+  const io = { ...map, domainGlobs: ['src/domain/**'] }
+  r.write({ 'spec/src/discount.check.ts': "import type * as Spec from './discount'\nimport * as Impl from '../../src/discount.js'\nexport const matches: typeof Spec = Impl\n",
+    'src/discount.js': IMPL(), 'src/domain/rate.js': "import pg from 'pg'\nexport const rate = 1\n" })
+  const code = ['code', '--base', 'main', '--skeleton', 'agent/A-1-skeleton', '--test', 'true']
+  const res = check(r.d, [...code, '--arch', JSON.stringify(io)]) as any
+  assert.deepEqual(res.failures.map((f: any) => [f.component, f.rule, f.detail]), [['src/domain/rate.js', 'outside-skeleton', res.failures[0].detail], ['src/domain/rate.js', 'A4', 'domain imports IO: pg']])
+  const warned = check(r.d, [...code, '--arch', JSON.stringify({ ...io, severity: { A4: 'warn' } })]) as any
+  assert.deepEqual(warned.warnings.map((w: any) => w.rule), ['A4'])
+})
+
+test('config: policy.checks and architecture.json are validated; rule ids match skel-check; ARCHITECTURE.md is the render of the example map', async () => {
+  const { loadConfig, validateArchitecture, CHECK_RULES } = await import('./orch.ts')
+  const req = createRequire(import.meta.url)
+  assert.deepEqual([...CHECK_RULES].sort(), Object.keys(req(join(LIB, 'rules.cjs')).DEFAULTS).sort())
+  const conf = mkdtempSync(join(tmpdir(), 'skel-conf-'))
+  writeFileSync(join(conf, 'projects.json'), '{}')
+  process.env.SKEL_HOME = conf
+  try {
+    assert.equal((await loadConfig()).architecture, null)
+    writeFileSync(join(conf, 'policy.json'), JSON.stringify({ checks: { 'F-flag': 'warn' } }))
+    assert.deepEqual((await loadConfig()).policy.checks, { 'F-flag': 'warn' })
+    writeFileSync(join(conf, 'policy.json'), JSON.stringify({ checks: { 'F-flg': 'warn' } }))
+    await assert.rejects(loadConfig(), /policy\.checks\.F-flg/)
+    writeFileSync(join(conf, 'policy.json'), JSON.stringify({ checks: { 'F-flag': 'loud' } }))
+    await assert.rejects(loadConfig(), /policy\.checks\.F-flag/)
+    writeFileSync(join(conf, 'policy.json'), JSON.stringify({ codegraph: 'yes' }))
+    await assert.rejects(loadConfig(), /policy\.codegraph must be true or false/)
+    writeFileSync(join(conf, 'policy.json'), JSON.stringify({ codegraph: true }))
+    assert.equal((await loadConfig()).policy.codegraph, true)
+    writeFileSync(join(conf, 'policy.json'), '{}')
+    writeFileSync(join(conf, 'architecture.json'), readFileSync(new URL('../examples/skel/architecture.json', import.meta.url), 'utf8'))
+    assert.equal((await loadConfig()).architecture.preset, 'modular')
+  } finally { delete process.env.SKEL_HOME }
+  for (const [bad, msg] of [[{ preset: 'layered' }, /preset/], [{ preset: 'modular', modules: [{ name: 'a', path: '../x' }] }, /repo-relative/],
+    [{ preset: 'modular', modules: [{ name: 'a', path: 'src/a' }], allowedDeps: { a: ['b'] } }, /allowedDeps\.a/], [{ preset: 'fsd', modules: [{ name: 'a', path: 'a' }] }, /fsd preset/],
+    [{ preset: 'modular', severity: { A9: 'off' } }, /severity/], [{ preset: 'modular', extra: 1 }, /unknown key/]] as const)
+    assert.throws(() => validateArchitecture(bad), msg)
+  const example = JSON.parse(readFileSync(new URL('../examples/skel/architecture.json', import.meta.url), 'utf8'))
+  assert.equal(req(join(LIB, 'arch.cjs')).render(example), readFileSync(new URL('../templates/ARCHITECTURE.md', import.meta.url), 'utf8'))
+})
+
+test('skel doctor: codegraph installed and the index of each local workspace when policy.codegraph is on; a note when off', () => {
+  const conf = mkdtempSync(join(tmpdir(), 'skel-conf-'))
+  const r = repo({ 'README.md': 'x' })
+  writeFileSync(join(conf, 'projects.json'), JSON.stringify({ projects: {}, repos: {}, local: { fx: r.d } }))
+  const doctor = () => spawnSync('node', [new URL('../bin/skel.mjs', import.meta.url).pathname, 'doctor'], { cwd: conf, encoding: 'utf8', env: { ...process.env, SKEL_HOME: conf } }).stdout
+  writeFileSync(join(conf, 'policy.json'), JSON.stringify({ codegraph: true }))
+  assert.match(doctor(), new RegExp(`FAIL codegraph index in local fx \\(${r.d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.codegraph\\)  -> \`codegraph init `))
+  mkdirSync(join(r.d, '.codegraph'))
+  assert.match(doctor(), /ok {3}codegraph index in local fx/)
+  assert.match(doctor(), /codegraph installed \(policy\.codegraph\)/)
+  writeFileSync(join(conf, 'policy.json'), JSON.stringify({ codegraph: false }))
+  assert.match(doctor(), /note codegraph off/)
 })
 
 test('skel-check helper prints the helpers; usage errors exit 2', () => {

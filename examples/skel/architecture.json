@@ -1,0 +1,9 @@
+{
+  "_note": "Optional (skel init never writes it; /skel:setup proposes it). preset: modular (src/modules/<domain>/{index, domain/, <feature>/}, src/shared, src/app) | fsd (layers app>pages>widgets>features>entities>shared) | custom. modules: [{ name, path, surface? }]. allowedDeps: module -> modules it may import (absent: any, via the surface). ioImports: { ts|py|go|rs: [...] } added to the built-in IO list for domain/. domainGlobs: where domain code lives. severity: { A1..A8: error|warn|off }. references/architecture.md has the rules.",
+  "preset": "modular",
+  "modules": [
+    { "name": "pricing", "path": "src/modules/pricing" },
+    { "name": "orders", "path": "src/modules/orders" }
+  ],
+  "allowedDeps": { "orders": ["pricing"], "pricing": [] }
+}

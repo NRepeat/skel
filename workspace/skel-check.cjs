@@ -4,10 +4,15 @@
 //
 //   skel-check skeleton [--dir <worktree>] [--base <ref>] [--summary <summary.md>] [--pseudo <file>|-]
 //   skel-check code     [--dir <worktree>] [--base <ref>] --skeleton <ref> [--tests <ref>] [--test <cmd>] [--mutation <cmd>]
+//   skel-check arch     [--dir <repo>]                       the architecture report over the whole repo (/skel:arch)
+//   both stages also take --checks <json|file> (policy.json `checks`: rule id -> error|warn|off) and --arch <json|file>
+//   (architecture.json); without them, the worktree's own .skel/policy.json and .skel/architecture.json if present.
 //   skel-check helper ts|py|go   print the contract helper (the skeleton writes it to spec/_skel.ts, spec/_skel.py,
 //                                or as the head of spec/<pkg>/contracts.go with PKG replaced)
 //
-// Prints one JSON object: { stage, passed, failures: [{ component, rule, detail, counterexample? }], skipped, checked }.
+// Prints one JSON object: { stage, passed, failures: [{ component, rule, detail, counterexample? }], warnings, skipped, checked }.
+// Signature rules (F-*, P-*: references/functions.md, patterns.md) and architecture rules (A1-A8:
+// references/architecture.md) are filed by severity: error -> failures, warn -> warnings, off -> dropped.
 // Exit 0 whatever the verdict; 2 on a usage error. SKEL_CHECK_OFFLINE=1: never fall back to npx.
 'use strict'
 const { spawnSync } = require('node:child_process')
@@ -19,22 +24,46 @@ const LIB = path.join(path.dirname(fs.realpathSync(__filename)), 'skel-lib')
 const argv = process.argv.slice(2)
 const opt = (f) => (argv.includes(f) ? argv[argv.indexOf(f) + 1] : undefined)
 const stage = argv[0]
-const usage = () => { console.error('usage: skel-check skeleton|code [--dir d] [--base ref] [--skeleton ref] [--tests ref] [--summary f] [--pseudo f|-] [--test cmd] [--mutation cmd] | helper ts|py'); process.exit(2) }
+const usage = () => { console.error('usage: skel-check skeleton|code [--dir d] [--base ref] [--skeleton ref] [--tests ref] [--summary f] [--pseudo f|-] [--test cmd] [--mutation cmd] [--checks json|f] [--arch json|f] | arch [--dir d] [--arch json|f] | helper ts|py|go'); process.exit(2) }
 
 if (stage === 'helper') {
   const f = { ts: '_skel.ts', py: '_skel.py', go: 'contracts.go.txt' }[argv[1]] ?? usage()
   process.stdout.write(fs.readFileSync(path.join(LIB, f)))
   process.exit(0)
 }
-if (!['skeleton', 'code'].includes(stage)) usage()
+if (!['skeleton', 'code', 'arch'].includes(stage)) usage()
 
 const dir = path.resolve(opt('--dir') ?? '.')
 const base = opt('--base') ?? 'origin/main'
 const skelRef = stage === 'code' ? (opt('--skeleton') ?? usage()) : 'HEAD'
 const offline = process.env.SKEL_CHECK_OFFLINE === '1'
-const failures = [], skipped = [], checked = []
+const failures = [], skipped = [], checked = [], warnings = []
 const fail = (component, rule, detail, counterexample) =>
   failures.push(counterexample === undefined ? { component, rule, detail } : { component, rule, detail, counterexample })
+const rules = require(path.join(LIB, 'rules.cjs'))
+const arch = require(path.join(LIB, 'arch.cjs'))
+/** --checks / --arch: inline JSON or a file; else the worktree's own .skel/ (policy.json checks, architecture.json). */
+const jsonOpt = (flag, file, pick = (x) => x) => {
+  const v = opt(flag)
+  try {
+    if (v !== undefined) return pick(JSON.parse(v.trim().startsWith('{') ? v : fs.readFileSync(path.resolve(v), 'utf8')))
+    const f = path.join(path.resolve(opt('--dir') ?? '.'), '.skel', file)
+    return fs.existsSync(f) ? pick(JSON.parse(fs.readFileSync(f, 'utf8'))) : null
+  } catch (e) { console.error(`skel-check: ${flag}: ${e.message}`); process.exit(2) }
+}
+const archConf = jsonOpt('--arch', 'architecture.json')
+const severity = { ...rules.DEFAULTS, ...arch.defaults(archConf), ...(archConf?.severity ?? {}), ...(jsonOpt('--checks', 'policy.json', (p) => p.checks ?? p) ?? {}) }
+/** A finding filed by its rule's severity: error fails the check, warn is reported, off is dropped. */
+const file = (component, rule, detail) => {
+  const s = severity[rule] ?? 'error'
+  if (s === 'error') fail(component, rule, detail)
+  else if (s === 'warn') warnings.push({ component, rule, detail })
+}
+if (stage === 'arch') {
+  if (!archConf) { console.error('skel-check arch: no architecture map (--arch, or .skel/architecture.json in --dir)'); process.exit(2) }
+  process.stdout.write(JSON.stringify(arch.report(dir, archConf), null, 2) + '\n')
+  process.exit(0)
+}
 
 const run = (cmd, args, o = {}) => spawnSync(cmd, args, { cwd: dir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60_000, ...o })
 const have = (c) => spawnSync('sh', ['-c', `command -v ${c}`], { stdio: 'ignore' }).status === 0
@@ -607,6 +636,33 @@ function main() {
   }
 
   if (stage === 'skeleton') {
+    // The signature rules (references/functions.md, patterns.md [check] tables) over every stub.
+    const stubLang = (f) => f.endsWith('.d.ts') ? 'ts' : f.endsWith('_contract.py') ? 'py'
+      : f.endsWith('.go') && !f.endsWith('/contracts.go') && !f.endsWith('_test.go') ? 'go' : f.endsWith('.rs') && !f.endsWith('_contract.rs') ? 'rs' : null
+    // spec/src/x.d.ts stands for src/x.ts (contracts and Python/Rust stubs likewise).
+    const mirror = (f) => f.slice('spec/'.length).replace(/\.d\.ts$|\.contract\.ts$/, '.ts').replace(/_contract\.(py|rs)$/, '.$1')
+    const stubs = specFiles.filter(stubLang).map((f) => ({ file: f, lang: stubLang(f), text: readHead(f) ?? '' }))
+    const meta = new Map(fns.filter((f) => f.meta).map((f) => [f.component, f.meta]))
+    const componentOf = (lang, f, n) => `${lang === 'go' ? path.dirname(f) : f}:${n}`
+    for (const x of rules.findings(stubs, meta, componentOf)) file(x.component, x.rule, x.detail)
+    // F-dup: the code before the skeleton (a scan of the base), plus codegraph's index of the worktree when it has one.
+    // The file a stub mirrors is the one it changes, so its own functions are no duplicates.
+    const before = git('ls-tree', '-r', '--name-only', base).split('\n')
+      .filter((f) => LANG(f) && !f.startsWith('spec/') && !TEST_FILE.test(f) && !/(^|\/)(node_modules|vendor|target|dist|build)\//.test(f)).slice(0, 5000)
+    const own = new Set([...stubs.map((s) => mirror(s.file)), ...implFiles])
+    const codegraph = have('codegraph') && fs.existsSync(path.join(dir, '.codegraph'))
+    const indexed = (n) => { try { return JSON.parse(run('codegraph', ['query', n, '-j', '-l', '10', '-k', 'function', '-p', dir]).stdout).map((x) => x.node) } catch { return [] } }
+    for (const x of rules.duplicates(stubs, before.filter((f) => !own.has(f)).map((f) => ({ file: f, lang: LANG(f), text: show(base, f) ?? '' })), componentOf,
+      (n) => codegraph ? indexed(n).filter((x) => x.isExported && !x.filePath.startsWith('spec/') && !own.has(x.filePath)).map((x) => ({ name: x.name, file: x.filePath })) : []))
+      file(x.component, x.rule, x.detail)
+    // The architecture map: each stub names its module; stubs and contracts import as the source file they
+    // mirror would, the region files as themselves.
+    if (archConf) {
+      if (changed(base, 'HEAD').some((c) => c.file === 'spec/ARCHITECTURE.md')) fail('spec/ARCHITECTURE.md', 'architecture-doc', 'the architecture map changes only through the user (skel arch render), never in a task')
+      const sources = specFiles.filter((f) => arch.LANG(f) && !/(^|\/)_skel\.(ts|py)$/.test(f)).map((f) => ({ file: mirror(f), text: readHead(f) ?? '', component: f }))
+      for (const x of arch.declared(stubs.map((s) => ({ ...s, file: mirror(s.file), component: s.file })), archConf)) file(x.component, x.rule, x.detail)
+      for (const x of arch.check(dir, archConf, [...sources, ...implFiles.map((f) => ({ file: f, text: readHead(f) ?? '' }))])) file(x.component, x.rule, x.detail)
+    }
     const inv = readHead('spec/INVARIANTS.md')
     if (inv !== null) for (const s of inv.split(/^## /m).slice(1)) {
       const [head, ...body] = s.split('\n').map((l) => l.trim()).filter(Boolean)
@@ -626,6 +682,14 @@ function main() {
     const pseudoOpt = opt('--pseudo')
     if (pseudoOpt) comparePseudo(pseudoOpt === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(path.resolve(pseudoOpt), 'utf8'), fns)
   } else {
+    // The architecture map over the change's source files (not spec/, not tests), plus a linter the repo configured.
+    if (archConf) {
+      const src = changed(base, 'HEAD').filter((c) => c.status !== 'D' && arch.LANG(c.file) && !c.file.startsWith('spec/') && !arch.TEST.test(c.file)).map((c) => c.file)
+      for (const x of arch.check(dir, archConf, src.map((f) => ({ file: f, text: readHead(f) ?? '' })))) file(x.component, x.rule, x.detail)
+      const l = arch.linters(dir, src)
+      skipped.push(...l.skipped)
+      for (const x of l.out) (x.severity === 'error' ? fail : (c, r, d) => warnings.push({ component: c, rule: r, detail: d }))(x.component, x.rule, x.detail)
+    }
     // The project's own commands, outside any test runner that started this script.
     const { NODE_TEST_CONTEXT, ...env } = process.env
     const test = opt('--test') ?? autoTest()
@@ -669,7 +733,8 @@ function parsePseudo(text) {
     if (doc) { add(pending, doc); continue }
     const d = line.match(/^\s+@(requires|ensures|raises)\b\s*(.*)$/)
     if (d) { if (cur) add(cur, d); continue }
-    if (/^\s*(\/\/\/|\/\*\*|\*)/.test(line)) continue
+    // `# ? assumed: …`: a guess the orchestrator marked in its draft; never a function or a contract line.
+    if (/^\s*(\/\/\/|\/\*\*|\*|#\s*\?)/.test(line)) continue
     const f = line.match(/^(?:#+\s*)?(?:export\s+|pub(?:\([\w:]+\))?\s+)?(?:async\s+)?(def\s+|function\s+|func\s+|fn\s+)?([A-Za-z_]\w*)\s*\(/)
     if (f) {
       let i = f[0].length, depth = 1
@@ -712,4 +777,4 @@ function comparePseudo(text, fns) {
 
 const result = { stage }
 try { main() } catch (e) { fail('skel-check', 'internal', String(e.message ?? e)) }
-process.stdout.write(JSON.stringify({ ...result, passed: failures.length === 0, failures, skipped, checked }, null, 2) + '\n')
+process.stdout.write(JSON.stringify({ ...result, passed: failures.length === 0, failures, warnings, skipped, checked }, null, 2) + '\n')

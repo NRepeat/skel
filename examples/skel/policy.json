@@ -1,9 +1,11 @@
 {
-  "_note": "ship: pr (stop at the PR) | merge (on your go, merge a verified PR; production deploys always need your word). status.mode: on-change | interval | off. reply.language: auto (your language) or a name; reply.style: concise | detailed. agentLanguage: what coding agents write comments, commits, PRs and summaries in. sandbox, where `skel code` runs snippets: auto (docker if its image is built, else deno) | docker | deno (Deno on this machine, every permission denied) | off (node:vm in skel itself: NOT a security boundary, the one-door rule then rests on trusting the model). checkAttempts: failed orch.check rounds per component before it comes to you instead of another rework.",
+  "_note": "ship: pr (stop at the PR) | merge (on your go, merge a verified PR; production deploys always need your word). status.mode: on-change | interval | off. reply.language: auto (your language) or a name; reply.style: concise | detailed. agentLanguage: what coding agents write comments, commits, PRs and summaries in. sandbox, where `skel code` runs snippets: auto (docker if its image is built, else deno) | docker | deno (Deno on this machine, every permission denied) | off (node:vm in skel itself: NOT a security boundary, the one-door rule then rests on trusting the model). checkAttempts: failed orch.check rounds per component before it comes to you instead of another rework. checks: skel-check rule id -> error | warn | off (references/functions.md, patterns.md). codegraph: true gives the coding agents a local code index (codegraph, MIT) and its MCP server.",
   "ship": "pr",
   "status": { "mode": "on-change", "intervalMin": 15 },
   "reply": { "language": "auto", "style": "concise" },
   "agentLanguage": "English",
   "sandbox": "auto",
-  "checkAttempts": 3
+  "checkAttempts": 3,
+  "checks": {},
+  "codegraph": false
 }

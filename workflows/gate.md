@@ -13,10 +13,11 @@ const id = '<ID>', workspace = '<ws>', stage = '<skeleton | code>'
 const agent = stage === 'skeleton' ? `${id}-skeleton` : id
 const r = await orch.check({ workspace, id, stage })
 if (!r.passed && !r.exhausted.length) await orch.rework({ workspace, id: agent, notes: r.notes })
-return { passed: r.passed, failures: r.failures, exhausted: r.exhausted, attempts: r.attempts, skipped: r.skipped }
+return { passed: r.passed, failures: r.failures, warnings: r.warnings, exhausted: r.exhausted, attempts: r.attempts, skipped: r.skipped }
 ```
 
-- `passed`: go to step 1. Show the user the one-line result (`checked` components, `skipped`).
+- `passed`: go to step 1. Show the user the one-line result (`checked` components, `skipped`, the
+  number of `warnings`). Warnings never fail the check; they go to skel-gate (step 2), which judges them.
 - Failed, not exhausted: the snippet already sent the exact failures back to that agent (only the
   failing components, with rule and counterexample). `orch.wait` it (9-minute calls), then this step
   again. No LLM judges a failed check, and it is not a gate round.
@@ -50,7 +51,9 @@ return { round: (s.rounds?.[stage] ?? 0) + 1, critic: cfg.agents.critic.enabled,
   - ARTIFACT: the prompt text (`prompt`), or WORKSPACE + ID (`skeleton`, `code`); it reads them through
     `skel code --read`;
   - PARTS: the planned split (`skeleton`, optional);
-  - CHECK: "orch.check passed" with its `checked` list (`skeleton`, `code`): it does not re-score those.
+  - CHECK: "orch.check passed" with its `checked` list (`skeleton`, `code`): it does not re-score those;
+    and its `warnings` word for word (signature and architecture rules a script flagged but cannot
+    decide: F-split, F-name, F-primitive, F-iface1, F-dup, P-variants, A6): it scores each as real or not.
 
 ## 3. Record the round
 

@@ -38,7 +38,16 @@ predicate beside it (TypeScript `contract({ requires, ensures, throws })`, Pytho
 checks the skeleton and then runs every predicate on the code before any LLM judges it. A failure goes
 back to that one component with its counterexample, as `post_conditions` do in strands-labs/ai-functions.
 You can also write the skeleton yourself (human mode): describe the functions in pseudocode, a typed
-signature with a docstring or prose, in your own language, and the agent only formalizes it.
+signature with a docstring or prose, in your own language, or just tell the orchestrator what they do
+(it drafts the pseudocode for you to confirm), and the agent only formalizes it.
+
+The skeleton agent designs signatures by two references distilled from refactoring.guru,
+[functions.md](references/functions.md) and [patterns.md](references/patterns.md), and searches the code
+for an existing function before declaring a new one; skel-check enforces their mechanical rules
+(F-params, F-flag, F-magic, F-sentinel, F-dup, P-named, …). An optional architecture map
+(`.skel/architecture.json`, preset `modular`, `fsd` or `custom`, [architecture.md](references/architecture.md))
+is the project's own skeleton: modules talk only through their public surface, no cycles, no IO in
+`domain/`. skel-check holds both the skeleton and the code to it, and `/skel:arch` reports the whole repo.
 
 There is a gate at every stage. The full method, the paper's results, our additions and why each choice
 was made are in **[docs/method.md](docs/method.md)**.
@@ -55,11 +64,13 @@ was made are in **[docs/method.md](docs/method.md)**.
   ~/.claude/skel/
   ├── rules/ORCHESTRATOR.md   role and hard rules; the one import in your CLAUDE.md
   ├── workflows/              task (the whole cycle) · prompt · skeleton · tests · implement · gate
-  │                           ship · question · setup · drop · handoff · status
-  ├── references/             contracts · branches · tester · gates · models · policy
+  │                           ship · question · setup · drop · handoff · status · arch
+  ├── references/             contracts · functions · patterns · architecture · branches · tester · gates
+  │                           models · policy
   ├── templates/              skeleton.d.ts/.contract.ts/.impl.ts · skeleton_contract.py · skeleton.go
   │                           contracts.go · skeleton.rs · skeleton_contract.rs · skeleton.pseudo.md
-  │                           INVARIANTS.md · coder-prompt.md · agent-summary.md · delivery-report.md · handoff.md
+  │                           INVARIANTS.md · ARCHITECTURE.md · coder-prompt.md · agent-summary.md
+  │                           delivery-report.md · handoff.md
   └── core/ bin/ workspace/ docs/ examples/
   ```
 - **Task state in files:** `.skel/tasks/<id>/state.json` (phase, agents, prompt, approvals, rounds per
@@ -78,7 +89,7 @@ was made are in **[docs/method.md](docs/method.md)**.
   - Coder credentials stay in the CLI process, outside the sandbox, and are never printed.
   - `skel code --read` allows only the read-only calls, for reviewers.
 - **Commands**
-  - `/skel:task`, `/skel:issue`, `/skel:status`, `/skel:inbox`, `/skel:ship`, `/skel:drop`, `/skel:handoff`, `/skel:config`.
+  - `/skel:task`, `/skel:issue`, `/skel:status`, `/skel:inbox`, `/skel:ship`, `/skel:drop`, `/skel:handoff`, `/skel:config`, `/skel:arch`.
   - An inbox hook brings this project's agents' questions into your session (only workspaces its
     `.skel/projects.json` maps, and only its tasks' agents once it has task state).
 - **CLI `skel`:** setup and config only (install, uninstall, init, config, sync, doctor, local,
@@ -106,7 +117,7 @@ git clone <skel repo> && cd skel && npm link
 
 # 2. once per machine
 skel install --dry-run               # see every step first
-skel install                         # asks four questions, then installs
+skel install                         # asks five questions, then installs
 
 # 3. per project, in its folder
 skel init                            # ./.skel/ config + one import line in ./CLAUDE.md
@@ -122,12 +133,16 @@ In a terminal, `skel install` asks, one line each, Enter takes the default:
 4. **Who writes the skeleton:** the skeleton agent (default), or you (human mode: you describe the
    functions, the agent formalizes them; `docs/workflow.md`, "Writing the skeleton yourself"). Any
    task can still switch.
+5. **codegraph:** yes (default) or no. Yes installs [codegraph](https://github.com/colbymchenry/codegraph)
+   (`@colbymchenry/codegraph`) into the runtime (`~/.claude/skel/tools`, no sudo, never into a
+   project): agents index their worktree, search it before declaring a function, and get its MCP
+   server; `skel workspace setup` installs it in Coder workspaces too (`policy.codegraph`).
 
 Flags answer them instead: `--global` / `--local`, `--tracker <none|linear|github>`,
-`--sandbox <auto|docker|deno|off>`, `--skeleton <agent|human>`; `--yes` (or no terminal, as in CI)
-takes the defaults for the rest. Example: `skel install --local --yes --tracker none --sandbox deno`.
+`--sandbox <auto|docker|deno|off>`, `--skeleton <agent|human>`, `--codegraph <yes|no>`; `--yes` (or no
+terminal, as in CI) takes the defaults for the rest. Example: `skel install --local --yes --tracker none --sandbox deno`.
 
-The tracker, sandbox and skeleton answers are defaults for projects: there is no project at install
+The tracker, sandbox, skeleton and codegraph answers are defaults for projects: there is no project at install
 time, so they go to `~/.claude/skel/defaults/{tracker,policy,agents}.json`, and `skel init` copies those instead of
 the examples when it creates a project's `.skel/`. A `--local` install into a folder that already
 has `.skel/` also writes the answers given into it. Change one project later with
@@ -176,14 +191,15 @@ project's `.skel/`.
 
 ## Configure
 
-Settings live in four files in the project's `.skel/` (`skel config path`; `SKEL_HOME` overrides it):
+Settings live in four files (and an optional fifth) in the project's `.skel/` (`skel config path`; `SKEL_HOME` overrides it):
 
 | File | What it holds |
 |---|---|
 | `projects.json` | which workspace and repo each project uses, and preview links |
 | `agents.json` | per role (skeleton, coder, tester, critic, gate, reviewer): runtime (`claude` or any CLI agent via `custom`), model, effort, on/off, extra prompt |
 | `tracker.json` | `linear`, `github` or `none`, and how pipeline steps map to tracker states |
-| `policy.json` | how far "go" ships (`pr` or `merge`), when status is posted, reply language and style, the agents' language, the sandbox (`auto`, `docker`, `deno`, `off`) |
+| `policy.json` | how far "go" ships (`pr` or `merge`), when status is posted, reply language and style, the agents' language, the sandbox (`auto`, `docker`, `deno`, `off`), check rule severities (`checks`), `codegraph` |
+| `architecture.json` | optional, never written by `skel init`: the module map (`references/architecture.md`); `skel arch render --write` turns it into the repo's `spec/ARCHITECTURE.md` |
 
 - **Change a setting:** `skel config set <file>.<key> <value>`. It validates and refuses a bad value.
   Or say it in words with `/skel:config`, for example "coder on opus, high effort".
@@ -222,3 +238,12 @@ Next:
 - Jia, Huang, Vytla et al. "What Is Your Agent's GPA? A Framework for Evaluating Agent Goal-Plan-Action
   Alignment", arXiv:2510.08847, https://arxiv.org/html/2510.08847. The basis of the gate design: goal,
   plan and action are judged separately, by reference-free LLM judges with rubrics backed by evidence.
+- refactoring.guru, the refactoring and design-pattern catalogs `references/functions.md` and
+  `patterns.md` are distilled from (each entry links its source).
+
+## Credits
+
+- [codegraph](https://github.com/colbymchenry/codegraph) by Colby McHenry, MIT License: the optional
+  code index (`policy.codegraph`). skel does not bundle it: `skel install --codegraph yes` installs the
+  npm package `@colbymchenry/codegraph` unchanged into `~/.claude/skel/tools` (its `package.json`
+  declares `"license": "MIT"`; the license text is in the upstream repository).

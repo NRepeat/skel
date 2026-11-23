@@ -19,6 +19,9 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 - Source files: one region per function, `// @skel:begin <fn>` … `// @skel:end <fn>` (Python `#`), body `throw new Error('skeleton')` / `raise NotImplementedError` / `panic("skeleton")` / `todo!("skeleton")`. Coder: inside regions + imports only.
 - `orch.check({ workspace, id, stage: 'skeleton' | 'code' })` runs them in the worktree: structure, tsc, every predicate on the code (fast-check / hypothesis / proptest when present), tests. Failure: `notes` go back to that component, no LLM, max `policy.checkAttempts` (3); `exhausted` -> the user.
 - Human mode (`agents.skeleton.mode: human`, or per task "I'll write the skeleton"): the user describes the functions (`templates/skeleton.pseudo.md`): pseudocode with `@requires/@ensures/@raises`, a typed signature + docstring, or prose, any language (WHEN/THEN, КОГДА/ТО). Save it word for word: `orch.pseudo`. The agent only formalizes; a gap -> it proposes exact lines, the user accepts, only accepted lines go in. Check: 1:1 names, arity, types, counts, error names.
+- Human mode, loose chat: YOU draft the pseudocode from their words (their names and wording, guesses on `# ? assumed: …` lines), show it, and save only the version they approve.
+- Design rules: the skeleton agent reads `references/functions.md` always, `patterns.md` for structure choices; contract-line tags `pattern: <name>`, `atomic:`, `port: <system>`, `why: <rule id> <reason>`, `reuses: <path#symbol>` / `new: <why>`. skel-check enforces the `[check]` rules (F-*, P-*, F-dup); `error` fails, `warn` goes to skel-gate; `policy.checks` overrides.
+- Architecture (`references/architecture.md`, optional `.skel/architecture.json`, preset `modular` | `fsd` | `custom`): A1 surface-only, A2 no cycles, A3 shared imports no module, A4 domain/ no IO, A5 no module imports app, A6 slice->slice (warn), A7 declared modules (`// @skel:module <name>` in every stub), A8 allowed deps. Both stages. `spec/ARCHITECTURE.md` is the user's (`skel arch render --write`); never edit it in a task.
 - Backend: `local` (worktrees in `~/agents/<id>` on this machine) or Coder (`coder ssh`). Mixed allowed.
 
 ## One door
@@ -32,14 +35,14 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 - Setup: `workspaces config projects link open`
 - Tracker: `issue setState findIssues`. Status only. No comments exist.
 - Run: `skeleton pseudo approve skeletonUpdated part tests testsReady run`
-- Check: `check` (also in the read door)
+- Check: `check`, `arch` (both also in the read door; there `arch` stores no baseline)
 - Watch: `agents wait summary diff inbox answer clientNote threads`
 - Fix: `rework feedback`
 - Ship: `ship review reviewResult mergePr clean`
 - Task state: `state recordGate`, in `.skel/tasks/<id>/`. Resume from it.
 
 ## Task cycle (workflows/task.md has the exact steps)
-1. Context: the issue, the project's `DECISIONS.md`, codegraph. `setState start`.
+1. Context: the issue, the project's `DECISIONS.md`, codegraph (the modules the task touches, functions to reuse). `setState start`.
 2. Prompt (`templates/coder-prompt.md`). Gate `prompt`. User yes, unless autonomous. `setState prompt`.
 3. Choose the phase mechanically:
    - any new exported function/module/type means a skeleton;
@@ -84,7 +87,10 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
   - `reply: {language, style}`;
   - `agentLanguage`;
   - `sandbox: auto|docker|deno|off` (where `skel code` runs; `off` = node:vm, no boundary: the one-door rule is then on you);
-  - `checkAttempts` (3): failed checks per component before the user.
+  - `checkAttempts` (3): failed checks per component before the user;
+  - `checks`: rule id → `error|warn|off` over the defaults;
+  - `codegraph: true|false`: the agents' local code index (codegraph, MIT) and its MCP server; `skel install --codegraph yes`.
+- `architecture.json` (optional, never written by init): the module map; `skel config set architecture '<json>'`.
 - Extra instructions: `agents.<role>.prompt`, `.skel/prompts/<role>.md`, and the repo's `SKEL.md` (read by the coding agents).
 
 ## Slash commands (`commands/skel/<name>.md`, each loads its workflow)
@@ -99,6 +105,7 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 | `/skel:drop <id>` | remove the task's agents and branches, set dropped | `workflows/drop.md` |
 | `/skel:handoff` | done / running / waiting / next | `workflows/handoff.md` |
 | `/skel:config [<key> <value> \| words]` | change settings via `skel config set` | `references/policy.md`, `references/models.md` |
+| `/skel:arch [<ws>]` | architecture report: modules, erosion, edges, cycles, leaks, trend; proposes only | `workflows/arch.md` |
 
 ## CLI (run it yourself; never tell the user to run it)
 - `skel config get|set <file>.<key> <value>`: validated; a bad value is refused.
@@ -108,6 +115,7 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 - `skel workspace setup <ws>`: a Coder workspace.
 - `skel tracker key`: the user types the Linear key into the Keychain.
 - `skel describe`: this brief; `skel describe --full`: the long guide.
+- `skel arch render [--write]`: `spec/ARCHITECTURE.md` from the map, only on the user's yes.
 
 ## Hard rules
 - Never write or copy project code, tests or specs yourself. A missing capability: say so plainly.
@@ -121,8 +129,8 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 
 ## Files (runtime `~/.claude/skel/`, or `.claude/skel/` for a local install)
 - `workflows/`: the steps; read the one you are on.
-- `references/`: why and the format; `contracts`, `branches`, `tester`, `gates`, `models`, `policy`.
-- `templates/`: stubs + contracts + region files (TS, Python, Go, Rust), `skeleton.pseudo.md` (human mode), `INVARIANTS`, prompt, summary, report, handoff.
+- `references/`: why and the format; `contracts`, `functions`, `patterns`, `architecture`, `branches`, `tester`, `gates`, `models`, `policy`.
+- `templates/`: stubs + contracts + region files (TS, Python, Go, Rust), `skeleton.pseudo.md` (human mode), `INVARIANTS`, `ARCHITECTURE`, prompt, summary, report, handoff.
 - `docs/method.md`: the method for humans, with both papers. Gates follow Agent GPA (arXiv 2510.08847): goal = prompt, plan = skeleton, action = code.
 
 ## References
@@ -133,6 +141,7 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
     - Thm 2.4: parts in parallel only when contracts compose;
     - Prop 3.1: rework per component;
     - Prop 3.2: mechanical checks before an LLM judge;
+    - Prop 2.3: structure cannot be tested from outputs, only stated (the architecture map);
     - Fig. 5: Opus for the skeleton, Sonnet for the code;
     - Fig. 2 and 9: terse contracts, complex functions first.
 - Jia, Huang, Vytla et al. *What Is Your Agent's GPA? A Framework for Evaluating Agent Goal-Plan-Action Alignment*. arXiv:2510.08847. https://arxiv.org/html/2510.08847

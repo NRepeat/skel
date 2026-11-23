@@ -27,9 +27,33 @@ for s in agent-run agent-ship agent-clean agent-review agent-feedback agent-gc a
   $sudo install -m 755 "$here/$s.sh" "$prefix/$s"
 done
 # skel-check: the mechanical gate (orch.check runs it in the worktree); its contract helpers sit beside it.
-$sudo install -m 755 "$here/skel-check.cjs" "$prefix/skel-check"
+# Kept as .cjs behind a wrapper: an extensionless script under a "type": "module" package.json (a local
+# install inside an ESM project) would be loaded as ESM and fail on require.
+$sudo install -m 644 "$here/skel-check.cjs" "$prefix/skel-check.cjs"
+$sudo tee "$prefix/skel-check" >/dev/null <<'EOF'
+#!/bin/sh
+exec node "$(dirname "$0")/skel-check.cjs" "$@"
+EOF
+$sudo chmod 755 "$prefix/skel-check"
 $sudo mkdir -p "$prefix/skel-lib"
 $sudo install -m 644 "$here"/skel-lib/* "$prefix/skel-lib/"
+# The design references the skeleton agent reads (orch points a Coder agent at $prefix/skel-lib/<name>.md).
+for r in functions patterns architecture; do
+  if [[ -f $here/../references/$r.md ]]; then $sudo install -m 644 "$here/../references/$r.md" "$prefix/skel-lib/$r.md"; fi
+done
+
+# codegraph (policy.codegraph; MIT, github.com/colbymchenry/codegraph): `skel workspace setup` passes
+# SKEL_CODEGRAPH=1. The binary for agent-run's per-worktree index, and its MCP server in /etc/agent-mcp.json.
+if [[ ${SKEL_CODEGRAPH:-} == 1 ]]; then
+  command -v codegraph >/dev/null || $sudo npm install -g --no-audit --no-fund --loglevel=error @colbymchenry/codegraph
+  sudo python3 - <<'PY'
+import json, os
+p = "/etc/agent-mcp.json"
+c = json.load(open(p)) if os.path.exists(p) else {}
+c.setdefault("mcpServers", {})["codegraph"] = {"type": "stdio", "command": "codegraph", "args": ["serve", "--mcp"]}
+json.dump(c, open(p, "w"), indent=2)
+PY
+fi
 
 $sudo tee "$prefix/agent-attach" >/dev/null <<'EOF'
 #!/usr/bin/env bash

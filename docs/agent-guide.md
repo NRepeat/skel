@@ -13,12 +13,17 @@ and config only: every pipeline step is an `orch` call inside `skel code`. The t
   examples), the commands, the agents `skel-critic`, `skel-gate` and `skel-runner`, the
   `Bash(skel *)` permission and the inbox hook into `~/.claude`. `--local` does the same into
   `./.claude`, with the paths in the markdown rendered as `.claude/skel/…`. There is no MCP server.
-  The installer asks where, the tracker, the sandbox and who writes the skeleton (flags
-  `--global|--local`, `--tracker`, `--sandbox`, `--skeleton agent|human`, `--yes`); the answers go to
-  `~/.claude/skel/defaults/`, which `skel init` copies into a new project's `.skel/`.
+  The installer asks where, the tracker, the sandbox, who writes the skeleton and codegraph (flags
+  `--global|--local`, `--tracker`, `--sandbox`, `--skeleton agent|human`, `--codegraph yes|no`, `--yes`);
+  the answers go to `~/.claude/skel/defaults/`, which `skel init` copies into a new project's `.skel/`.
 - The mechanical gate: `orch.check({ workspace, id, stage: 'skeleton' | 'code' })` runs `skel-check`
   (installed with the agent scripts) in the agent's worktree. Run it before any LLM judge; send its
-  `notes` back as they are. Human mode: `orch.pseudo({ id, text })` saves the user's description.
+  `notes` back as they are; hand its `warnings` to skel-gate. It also applies the signature rules
+  (`references/functions.md`, `patterns.md`) and, with an architecture map, A1–A8
+  (`references/architecture.md`). Human mode: `orch.pseudo({ id, text })` saves the user's description
+  (the version they approved; draft loose chat into pseudocode first, `workflows/skeleton.md` step 2).
+- The architecture report: `orch.arch({ workspace, repo? })` (`/skel:arch`, `workflows/arch.md`); it
+  proposes and changes nothing.
 - `skel describe` prints `~/.claude/skel/BRIEF.md`, the system in one page; `--full` prints this guide.
 - Task state: `orch.state({ id, set? })` reads or merges `.skel/tasks/<id>/state.json`;
   `orch.recordGate(...)` appends a gate round to `.skel/tasks/<id>/gates.jsonl` and sets its round.
@@ -28,10 +33,10 @@ and config only: every pipeline step is an `orch` call inside `skel code`. The t
 - The config is found like this, first wins: `SKEL_HOME`, else the nearest `.skel/projects.json` at
   or above the working directory, else `~/.skel`. `skel code` and every other `skel` command use the
   same rule, so run `skel` from the project folder.
-- The method in pieces: `~/.claude/skel/references/` (contracts, branches, tester, gates, models,
-  policy); the overview and reasons: `~/.claude/skel/docs/method.md`.
+- The method in pieces: `~/.claude/skel/references/` (contracts, functions, patterns, architecture,
+  branches, tester, gates, models, policy); the overview and reasons: `~/.claude/skel/docs/method.md`.
 
-## Config: the project's .skel/ (`skel config path`), four JSON files
+## Config: the project's .skel/ (`skel config path`), four JSON files and an optional fifth
 
 | file | key | values | default |
 |---|---|---|---|
@@ -54,6 +59,9 @@ and config only: every pipeline step is an `orch` call inside `skel code`. The t
 | policy.json | agentLanguage | language agents write code comments, commits, PRs in | English |
 | policy.json | sandbox | where `skel code` runs: `auto` (docker if its image is built, else deno) \| `docker` \| `deno` (Deno on this machine, no permissions) \| `off` (node:vm: not a security boundary) | auto |
 | policy.json | checkAttempts | failed `orch.check` rounds per component before it goes to the user | 3 |
+| policy.json | checks | `{ "<rule id>": "error" \| "warn" \| "off" }` over the skel-check defaults (F-*, P-*, F-dup) | F-split, F-name, F-primitive, F-iface1, F-dup, P-variants warn; the rest error |
+| policy.json | codegraph | `true`: codegraph (MIT, github.com/colbymchenry/codegraph) from the runtime indexes each agent worktree and serves its MCP to the coding agents; `skel install --codegraph yes`, then `skel workspace setup` per Coder workspace | install answer (recommended yes) |
+| architecture.json | preset, modules, allowedDeps, ioImports, domainGlobs, severity, shared, app, layers | the module map (`references/architecture.md`); optional, absent = no A-rules; `skel config set architecture '<json>'`, then `skel arch render --write` on the user's yes | none |
 
 Extra instructions for a role: `agents.<role>.prompt`, or the file `.skel/prompts/<role>.md`. For
 critic and gate, `skel sync` writes the overridden agent into the project's `./.claude/agents/`;
@@ -77,8 +85,11 @@ Coding agents also read `SKEL.md` at their repo's root when it exists.
 - `skel doctor`: checks tools, the install, the project's `.skel/`, config, Coder login and
   tracker access. Run it after every change, and fix each FAIL line as it says.
 - `skel init`: creates the project's `.skel/` when `skel doctor` says it is missing.
-- `skel workspace setup <workspace>`: installs the agent scripts and `skel-check` in a Coder
-  workspace. Run it once per new workspace, and again after a skel update.
+- `skel workspace setup <workspace>`: installs the agent scripts, `skel-check`, the design references
+  and (with `policy.codegraph`) codegraph in a Coder workspace. Run it once per new workspace, and again
+  after a skel update.
+- `skel arch render [--write]`: `spec/ARCHITECTURE.md` from `.skel/architecture.json`; `--write` into
+  the repo beside `.skel/`, only after the user confirmed the map.
 - `skel local add <name> <path>`: develops that clone on this machine instead of Coder. It installs
   dtach and gh if missing, refreshes the agent scripts in `~/.claude/skel/bin`, and maps the
   workspace in `.skel/projects.json`. Agents get worktrees in `~/agents/<id>`. Remove the
