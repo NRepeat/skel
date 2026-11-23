@@ -114,6 +114,7 @@ EOF
 
 cat > "$rs/env" <<EOF
 rs=$(printf %q "$rs"); rv=$(printf %q "$rv"); repo=$(printf %q "$repo"); pr=$pr; sha=$sha; round=$round
+REVIEW_MODEL=$(printf %q "${REVIEW_MODEL:-opus}")
 EOF
 cat > "$rs/run.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -121,7 +122,9 @@ source "$(dirname "$0")/env"
 cd "$rv"
 echo running > "$rs/status"
 mcp=(); [[ -f /etc/agent-mcp.json ]] && mcp=(--mcp-config /etc/agent-mcp.json)
-timeout 25m claude -p "$(cat "$rs/prompt.md")" --model "${REVIEW_MODEL:-opus}" --no-session-persistence "${mcp[@]}" \
+# macOS has no `timeout`; use coreutils' gtimeout there, or run without a limit.
+to=(); for t in timeout gtimeout; do command -v $t >/dev/null && { to=($t 25m); break; }; done
+"${to[@]}" claude -p "$(cat "$rs/prompt.md")" --model "${REVIEW_MODEL:-opus}" --no-session-persistence "${mcp[@]}" \
   --allowedTools "Read,Grep,Glob,Bash,mcp__patterns,mcp__codegraph,mcp__chrome-devtools,mcp__figma,mcp__stealth-browser,mcp__codemode" \
   --disallowedTools "Edit,Write,NotebookEdit,Bash(git push:*),Bash(git commit:*),Bash(git reset:*),Bash(git checkout:*),Bash(gh pr merge:*),Bash(gh pr close:*),Bash(rm -rf:*)" \
   > "$rs/review.raw" 2> "$rs/review.err"

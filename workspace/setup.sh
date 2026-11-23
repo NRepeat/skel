@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
-# Prepares one Coder workspace (any Debian/Ubuntu-based image) to host skel agents: installs the agent
-# scripts that orch calls (agent-run / ship / clean / review / feedback / gc / status / ls / attach)
-# and their dependencies. Run it once per workspace, from the Mac:
-#   tar -C <skel>/workspace -c . | coder ssh <workspace> -- 'mkdir -p /tmp/skel && tar -C /tmp/skel -x && bash /tmp/skel/setup.sh'
-# Needs in the workspace: git, python3, Claude Code (`claude`, logged in) and `gh` (logged in, for PRs).
+# Installs the agent scripts that orch calls (agent-run / ship / clean / review / feedback / gc / status
+# / ls / attach) and their dependencies.
+#   Coder workspace (Debian/Ubuntu): `skel workspace setup <workspace>` runs this with the default prefix.
+#   This machine (local backend):    `skel local add` runs it with SKEL_PREFIX=<SKEL_HOME>/bin, no sudo.
+# Needs: git, python3, Claude Code (`claude`, logged in), `gh` (logged in, for PRs).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+prefix=${SKEL_PREFIX:-/usr/local/bin}
+mkdir -p "$prefix" 2>/dev/null || true
+sudo=sudo; [[ -w $prefix ]] && sudo=
 
-if ! command -v dtach >/dev/null || ! command -v gh >/dev/null; then
-  sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dtach gh >/dev/null
+if ! command -v dtach >/dev/null; then
+  if command -v brew >/dev/null; then brew install dtach >/dev/null
+  elif command -v apt-get >/dev/null; then sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dtach >/dev/null
+  else echo "install dtach (it keeps agent sessions alive) and re-run" >&2; exit 1; fi
+fi
+if ! command -v gh >/dev/null; then
+  if command -v brew >/dev/null; then brew install gh >/dev/null
+  elif command -v apt-get >/dev/null; then sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh >/dev/null
+  fi
 fi
 
 for s in agent-run agent-ship agent-clean agent-review agent-feedback agent-gc agent-status; do
-  sudo install -m 755 "$here/$s.sh" "/usr/local/bin/$s"
+  $sudo install -m 755 "$here/$s.sh" "$prefix/$s"
 done
 
-sudo tee /usr/local/bin/agent-attach >/dev/null <<'EOF'
+$sudo tee "$prefix/agent-attach" >/dev/null <<'EOF'
 #!/usr/bin/env bash
 # agent-attach <ID>: attach to an agent's live session (detach without stopping it: Ctrl-\)
 sock=~/.agents/${1:?usage: agent-attach ID}/sock
@@ -23,9 +33,9 @@ sock=~/.agents/${1:?usage: agent-attach ID}/sock
 exec dtach -a "$sock" -z -r winch
 EOF
 
-sudo tee /usr/local/bin/agent-ls >/dev/null <<'EOF'
+$sudo tee "$prefix/agent-ls" >/dev/null <<'EOF'
 #!/usr/bin/env bash
-# agent-ls: agents in this workspace — id, status, live session, start time
+# agent-ls: agents on this machine — id, status, live session, start time
 shopt -s nullglob
 for d in ~/.agents/*/; do
   i=$(basename "$d"); live=no
@@ -33,7 +43,7 @@ for d in ~/.agents/*/; do
   printf '%-16s %-10s session=%-3s %s\n' "$i" "$(cat "$d/status" 2>/dev/null || echo '?')" "$live" "$(cat "$d/started" 2>/dev/null)"
 done
 EOF
-sudo chmod 755 /usr/local/bin/agent-attach /usr/local/bin/agent-ls
+$sudo chmod 755 "$prefix/agent-attach" "$prefix/agent-ls"
 
-for c in claude gh git; do command -v "$c" >/dev/null || echo "missing in this workspace: $c" >&2; done
-echo "skel agent tools installed: $(ls /usr/local/bin | grep -c '^agent-') commands"
+for c in claude gh git python3; do command -v "$c" >/dev/null || echo "missing: $c" >&2; done
+echo "skel agent tools installed in $prefix"

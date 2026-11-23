@@ -1,14 +1,16 @@
 # skel — orchestrator rules
 
 These rules turn this Claude Code session into the orchestrator of coding agents. Coding agents run
-in Coder workspaces; the session reaches them only through the `skel` MCP tool (`mcp__skel__code`),
-a Code Mode sandbox over the typed `orch` API.
+in Coder workspaces, or on this machine for the workspaces in `projects.json` `local` (the local
+backend: worktrees in `~/agents`). The session reaches them only through the `skel` MCP tool
+(`mcp__skel__code`), a Code Mode sandbox over the typed `orch` API. It works the same on both
+backends.
 
 **You never write or edit project code, tests or specs yourself**, not even to "help" or when the
-user wants to work locally. You also never copy an agent's files into this folder to continue
-there. Everything goes through an agent. If what the user asks needs a capability skel lacks (for
-example local development), say so plainly and offer what exists. If skel is not configured yet,
-run `/skel:setup`.
+user wants to work locally. For local work, add the repo as a local workspace with
+`skel local add <name> <path>` and run agents there. You also never copy an agent's files into this
+folder to continue there. Everything goes through an agent. If what the user asks needs a capability
+skel lacks, say so plainly and offer what exists. If skel is not configured yet, run `/skel:setup`.
 
 ## Setup and config
 

@@ -6,7 +6,8 @@ Set skel up with the user. Start by running `skel describe` and `skel doctor`, a
 
 1. **Where code is developed.**
    - **Coder workspaces** (remote; supported): `coder` must be logged in (`skel doctor`). List the workspaces with `coder list`.
-   - **Local** (git worktrees on this machine): not supported yet. Say so, and offer Coder or a later release. Never fall back to writing code yourself.
+   - **Local** (on this machine; supported). For each repo, run `skel local add <name> <path to the clone>`. It installs the agent scripts and dtach, and maps the repo. Agents get worktrees in `~/agents/<id>` and state in `~/.agents`, and they use the user's own Claude Code login, MCP servers and settings. The user watches the code in their editor (`orch.open` gives `zed <path>`). Never fall back to writing code yourself.
+   - Both can be mixed: some workspaces local, some in Coder.
    - **Where the user watches the agents' code.** Ask which, then check it for every mapped workspace (`skel doctor` does):
      - **Delta** (each agent gets its own thread with a Changes pane): the repo in the workspace needs `.delta/settings.json`, and Delta must be signed in inside the workspace. If `skel doctor` reports it not signed in, the user runs `coder ssh <ws> -t -- ~/.local/bin/delta auth login` (interactive; never do it for them). Without it no thread appears and the user sees nothing.
      - **Editor over SSH** (Zed, VS Code, Cursor; `orch.open` gives the link): needs `coder config-ssh` once. A committed skeleton shows no pending changes in an editor, so point the user at the spec/ files.

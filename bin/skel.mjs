@@ -9,6 +9,8 @@
 //   skel sync                                          re-render the orchestrator's agents from agents.json
 //   skel doctor                                        check tools, config, MCP and access
 //   skel workspace setup <workspace>                   install the agent scripts into a Coder workspace
+//   skel local add <name> <repo path>                  develop a repo on THIS machine (no Coder): map + install
+//   skel local remove <name>                           stop treating <name> as local
 //   skel tracker key                                   store the Linear API key in the macOS Keychain
 //   skel describe  [--json]                            the guide an agent reads to operate skel
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -159,17 +161,26 @@ function config() {
 function doctor() {
   let ok = true
   const check = (label, pass, fix) => { console.log(`${pass ? 'ok  ' : 'FAIL'} ${label}${pass ? '' : `  -> ${fix}`}`); ok &&= !!pass }
-  for (const [c, fix] of [['claude', 'install Claude Code'], ['coder', 'install the Coder CLI and `coder login`'], ['docker', 'install Docker (or OrbStack)'], ['git', 'install git'], ['gh', 'install the GitHub CLI (needed for the github tracker)']])
+  const projectsConf = readJson(join(home, 'projects.json'), {})
+  const locals = projectsConf.local ?? {}
+  const remote = Object.keys(projectsConf.repos ?? {}).filter((w) => !locals[w])
+  for (const [c, fix] of [['claude', 'install Claude Code'], ['docker', 'install Docker (or OrbStack)'], ['git', 'install git'], ['gh', 'install the GitHub CLI (PRs, github tracker)']])
     check(`${c} on PATH`, have(c), fix)
+  if (remote.length) check('coder on PATH (Coder workspaces are mapped)', have('coder'), 'install the Coder CLI and `coder login`, or make them local with `skel local add`')
+  for (const [ws, repo] of Object.entries(locals)) {
+    check(`local ${ws}: ${repo} is a git clone`, existsSync(join(String(repo), '.git')), `\`${NAME} local add ${ws} <path>\``)
+    check(`local ${ws}: agent scripts installed`, existsSync(join(home, 'bin', 'agent-run')), `\`${NAME} local add ${ws} ${repo}\``)
+  }
+  if (Object.keys(locals).length) check('dtach on PATH (local agent sessions)', have('dtach'), '`brew install dtach`')
   check(`config in ${home}`, existsSync(join(home, 'projects.json')), '`skel init`')
   const err = existsSync(join(home, 'projects.json')) ? validate() : 'missing'
   check('config is valid', !err, err ?? '')
-  if (have('coder')) check('coder is logged in', spawnSync('coder', ['whoami'], { stdio: 'ignore' }).status === 0, '`coder login <url>`')
+  if (have('coder') && remote.length) check('coder is logged in', spawnSync('coder', ['whoami'], { stdio: 'ignore' }).status === 0, '`coder login <url>`')
   if (have('docker')) check('sandbox image orch-sandbox', spawnSync('docker', ['image', 'inspect', 'orch-sandbox'], { stdio: 'ignore' }).status === 0, '`skel install` builds it')
   if (have('claude')) check(`MCP server ${NAME} registered`, spawnSync('claude', ['mcp', 'get', NAME], { stdio: 'ignore' }).status === 0, '`skel install`')
   if (have('coder')) {
     // Agent sessions reach Delta only when Delta is signed in inside the workspace; otherwise no thread appears.
-    for (const ws of Object.keys(readJson(join(home, 'projects.json'), {}).repos ?? {})) {
+    for (const ws of remote) {
       const r = spawnSync('coder', ['ssh', ws, '--', 'd=$(command -v delta || echo ~/.local/bin/delta); [ -x "$d" ] || { echo no-delta; exit 0; }; "$d" auth status'], { encoding: 'utf8' })
       const out = `${r.stdout}${r.stderr}`
       if (out.includes('no-delta')) continue
@@ -183,6 +194,28 @@ function doctor() {
   if (tracker === 'linear') check('Linear key available', !!process.env.SKEL_LINEAR_API_KEY || spawnSync('security', ['find-generic-password', '-s', 'skel-linear-api-key'], { stdio: 'ignore' }).status === 0, '`skel tracker key`')
   if (tracker === 'github') check('gh is logged in', spawnSync('gh', ['auth', 'status'], { stdio: 'ignore' }).status === 0, '`gh auth login`')
   process.exit(ok ? 0 : 1)
+}
+
+/** Local backend: a repo on this machine. Agents get worktrees in ~/agents and state in ~/.agents. */
+function localCmd() {
+  const [sub, ws, path] = args
+  const file = join(home, 'projects.json')
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(ws ?? '')) die('local add <name> <repo path> | local remove <name>')
+  const data = readJson(file, null) ?? die(`no ${file}: run \`${NAME} init\``)
+  if (sub === 'remove') { delete data.local?.[ws]; writeJson(file, data); return console.log(`${ws} is no longer local`) }
+  if (sub !== 'add' || !path) die('local add <name> <repo path>')
+  const repo = resolve(path.replace(/^~(?=\/|$)/, homedir()))
+  if (!existsSync(join(repo, '.git'))) die(`${repo} is not a git clone`)
+  if (spawnSync('git', ['-C', repo, 'remote', 'get-url', 'origin'], { stdio: 'ignore' }).status !== 0) console.warn(`  note: ${repo} has no origin remote; agents can work, but shipping a PR needs one`)
+  step(`install the agent scripts into ${join(home, 'bin')}`, () => sh('bash', [join(PKG, 'workspace', 'setup.sh')], { env: { ...process.env, SKEL_PREFIX: join(home, 'bin') } }))
+  step(`map ${ws} -> ${repo} (local)`, () => {
+    (data.local ??= {})[ws] = repo
+    const remote = spawnSync('git', ['-C', repo, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).stdout.trim()
+    const slug = remote.match(/github\.com[:/](.+?)(\.git)?$/)?.[1]
+    if (slug) (data.repos ??= {})[ws] ??= slug
+    writeJson(file, data)
+  })
+  console.log(`done. Map a tracker project to it: \`${NAME} config set projects.projects.<Project> ${ws}\``)
 }
 
 function workspace() {
@@ -208,7 +241,7 @@ function describe() {
   console.log(JSON.stringify({ name: NAME, home, files: examples, commands: ['install', 'uninstall', 'init', 'config', 'sync', 'doctor', 'workspace setup', 'tracker key', 'describe'] }, null, 2))
 }
 
-const commands = { install, uninstall, init, config, sync, doctor, workspace, tracker, describe }
+const commands = { install, uninstall, init, config, sync, doctor, workspace, local: localCmd, tracker, describe }
 if (!commands[cmd]) {
   console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//   ')).map((l) => l.slice(5)).join('\n'))
   process.exit(cmd === 'help' ? 0 : 1)

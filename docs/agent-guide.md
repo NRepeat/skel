@@ -13,6 +13,7 @@ config with the `skel` CLI in Bash. Follow `ORCHESTRATOR.md` for the task flow.
 | projects.json | preview | `{ "<workspace>": "<base branch>" \| null }`, used with the `preview` label; null = do not start | — |
 | projects.json | repo_dirs | `{ "<workspace>": { "<repo label>": "~/<dir>" } }` | — |
 | projects.json | preview_url | `{ "<workspace>": "https://…{branch_slug}…" }`; vars `{id} {branch} {branch_slug} {pr}` | — |
+| projects.json | local | `{ "<workspace>": "/path/to/clone" }`; these workspaces run on this machine (local backend), all others in Coder | — |
 | agents.json | skeleton / coder / tester | `{ runtime: claude\|custom, model, effort: low\|medium\|high\|xhigh\|max, cmd, prompt }` | skeleton opus/high, coder sonnet, tester sonnet |
 | agents.json | critic / gate / reviewer | `{ enabled: bool, model, prompt }` | all enabled; critic sonnet, gate sonnet, reviewer opus |
 | tracker.json | adapter | `linear` \| `github` \| `none` | none |
@@ -40,6 +41,9 @@ Coding agents also read `SKEL.md` at their repo's root when it exists.
   change, and fix each FAIL line as it says.
 - `skel workspace setup <workspace>`: installs the agent scripts in a Coder workspace. Run it once
   per new workspace.
+- `skel local add <name> <path>`: develops that clone on this machine instead of Coder. It installs the
+  agent scripts and dtach and maps the workspace. Agents get worktrees in `~/agents/<id>`. Remove the
+  mapping with `skel local remove <name>`.
 - `skel sync`: re-renders the agent files after the prompts/ files change.
 - `skel tracker key`: Linear key into the macOS Keychain. It is interactive, so the user types the
   key. Never ask the user to paste a key into the chat.

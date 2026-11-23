@@ -150,7 +150,7 @@ EOF
 model=${AGENT_MODEL:-sonnet}    # set per role by orch from agents.json
 effort=${AGENT_EFFORT:-}         # low | medium | high | xhigh | max; empty = the agent's default
 runtime=${AGENT_RUNTIME:-claude} # claude | custom (AGENT_CMD with {prompt_file} {model} {effort})
-[[ $effort =~ ^(|low|medium|high|xhigh|max)$ ]] || die "AGENT_EFFORT: low|medium|high|xhigh|max"
+case $effort in ''|low|medium|high|xhigh|max) ;; *) die "AGENT_EFFORT: low|medium|high|xhigh|max" ;; esac  # bash 3.2 (macOS) has no empty regex branch
 echo "$model" > "$state/model"
 cat "$state/rules.md" "$state/task.md" > "$state/prompt.md"  # one file for runtimes without a system prompt
 
@@ -176,14 +176,15 @@ printf '%s\n' "$launch" > "$state/launch"
 cat > "$state/run.sh" <<EOF
 #!/usr/bin/env bash
 cd "$wt"
-echo running > "$state/status"; date -Is > "$state/started"
+echo running > "$state/status"; date -u +%Y-%m-%dT%H:%M:%SZ > "$state/started"
 mcp=(); [[ -f /etc/agent-mcp.json ]] && mcp=(--mcp-config /etc/agent-mcp.json)
+[[ -f "\${SKEL_HOME:-\$HOME/.skel}/agent-mcp.json" ]] && mcp=(--mcp-config "\${SKEL_HOME:-\$HOME/.skel}/agent-mcp.json")
 ex="\$(git rev-parse --git-common-dir)/info/exclude"; grep -qx '.codegraph/' "\$ex" 2>/dev/null || echo '.codegraph/' >> "\$ex"
 command -v codegraph >/dev/null && { codegraph init -i >/dev/null 2>&1 || true; }
 export AGENT_STATE_DIR="$state"
 model='$model' state='$state'
 eval "\$(cat "$state/launch")"
-echo "exited \$?" > "$state/status"; date -Is > "$state/finished"
+echo "exited \$?" > "$state/status"; date -u +%Y-%m-%dT%H:%M:%SZ > "$state/finished"
 echo; echo "[agent-run] the agent exited. This is a shell in $wt; Ctrl-D closes the session."
 exec bash -l
 EOF

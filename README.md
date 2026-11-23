@@ -48,9 +48,12 @@ behavioral ones, and let a small model come close to a large one at a fraction o
 
 ## Requirements
 
-- Claude Code, Node ≥ 22.6, Docker (for the sandbox), git.
-- A Coder deployment. One workspace per repo runs the agents (`workspace/setup.sh` prepares it).
-- In each workspace: Claude Code (logged in), `gh` (logged in) and git.
+- Claude Code, Node ≥ 22.6, Docker (for the sandbox), git, `gh` (logged in, for PRs).
+- Where the agents run, per repo (you can mix both):
+  - **Local**, on your machine: `skel local add <name> <path to clone>`. It needs `dtach`, and installs
+    it with brew or apt. Agents work in `~/agents/<id>` with your own Claude Code login.
+  - **Coder**: one workspace per repo, prepared once with `skel workspace setup <workspace>`. Each
+    workspace needs Claude Code (logged in), `gh` (logged in) and git.
 
 ## Install
 
@@ -97,11 +100,15 @@ See [docs/workflow.md](docs/workflow.md).
 
 ## Status
 
-0.1, private. The backend is Coder only. Agent runtimes are `claude` and `custom` (any CLI agent with
-a prompt-file flag). Trackers are Linear, GitHub Issues and none.
+0.1, private.
+- **Backends:** local (this machine) and Coder.
+- **Agent runtimes:** `claude` and `custom`, which is any CLI agent with a prompt-file flag.
+- **Trackers:** Linear, GitHub Issues and none.
+- **Known limit of local:** agents load your user-level Claude Code settings, including your
+  `~/.claude/CLAUDE.md` and MCP servers. Keep orchestrator-only rules in the project's CLAUDE.md, which
+  is what `skel install` (local) does.
 
 Next:
-- a `local` backend (git worktrees and agents on your own machine);
 - built-in Codex and Gemini runtimes, and a Jira tracker;
 - evals from strands-agents/evals for the gate metrics;
 - a public release.

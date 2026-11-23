@@ -202,8 +202,36 @@ async function coder(args: string[], input?: string): Promise<string> {
 // `coder ssh` joins its arguments with spaces and hands them to the remote shell, so each one is
 // single-quoted here: an argument always arrives as exactly one word.
 const quote = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`
-const ssh = (workspace: string, command: string[], input?: string) =>
-  coder(['ssh', name('workspace', workspace), '--', ...command.map(quote)], input)
+
+/**
+ * Backends. A workspace listed in projects.json `local` ({ "<workspace>": "<path to the repo>" }) runs
+ * on this machine: agent scripts from SKEL_HOME/bin, agent state in ~/.agents, worktrees in ~/agents.
+ * Every other workspace is a Coder workspace reached over `coder ssh`. Commands run from the agents'
+ * home either way, so the relative paths below mean the same thing on both.
+ */
+async function localRepo(workspace: string): Promise<string | null> {
+  const p = (await loadConfig().catch(() => ({} as any))).local?.[workspace]
+  return typeof p === 'string' ? p.replace(/^~(?=\/|$)/, homedir()) : null
+}
+export const agentHome = async (workspace: string) => (await localRepo(workspace)) ? homedir() : '/home/coder'
+function local(command: string[], input?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command[0], command.slice(1), {
+      cwd: homedir(), stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, PATH: `${join(skelHome(), 'bin')}:${process.env.PATH}`, SKEL_BACKEND: 'local' },
+    })
+    let out = '', err = ''
+    child.stdout.on('data', (d) => (out += d))
+    child.stderr.on('data', (d) => (err += d))
+    child.on('error', reject)
+    child.on('close', (code) => code === 0 ? resolve(out.trim()) : reject(new Error((err || out).trim().split('\n').slice(-5).join('\n') || `${command[0]} exited ${code}`)))
+    child.stdin.end(input ?? '')
+  })
+}
+const ssh = async (workspace: string, command: string[], input?: string) =>
+  (await localRepo(name('workspace', workspace)))
+    ? local(command, input)
+    : coder(['ssh', workspace, '--', ...command.map(quote)], input)
 
 /** Appended to every task and rework (user rule: nothing ships unverified). */
 export const verifyRule = (id: string) => `
@@ -430,8 +458,9 @@ async function deliver(workspace: string, id: string, kind: string, content: str
   const alive = 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])'
   await ssh(workspace, ['python3', '-c', alive, `${dir}/sock`])
     .catch(() => { throw new Error(`agent ${id} has no live session; start a new run() with the notes instead`) })
-  const file = `/home/coder/${dir}/${kind}.md`
-  await ssh(workspace, ['tee', file], content)
+  const home = await agentHome(workspace)
+  const file = `${home}/${dir}/${kind}.md`
+  await ssh(workspace, ['tee', file], content.replaceAll('/home/coder', home))
   await ssh(workspace, ['rm', '-f', `${dir}/summary.md`])
   const marker = `${kind.toUpperCase()}-${Date.now()}`
   const seen = () => ssh(workspace, ['sh', '-c', `grep -lq ${marker} ~/.claude/projects/*-agents-${id}/*.jsonl`]).then(() => true, () => false)
@@ -462,17 +491,25 @@ const skeletonIfAny = (workspace: string, id: string) =>
 
 export const orch: Record<string, (input?: any) => Promise<unknown>> = {
   async workspaces() {
-    const list = JSON.parse(await coder(['list', '--output', 'json']))
-    return list.map((w: any) => ({ name: w.name, status: w.latest_build.status, outdated: w.outdated }))
+    const locals = Object.keys((await loadConfig().catch(() => ({} as any))).local ?? {})
+      .map((n) => ({ name: n, status: 'running', outdated: false, backend: 'local' }))
+    // Coder is optional when every workspace is local.
+    const remote = await coder(['list', '--output', 'json']).then((s) => JSON.parse(s), (e) => { if (locals.length) return []; throw e })
+    return [...locals, ...remote.map((w: any) => ({ name: w.name, status: w.latest_build.status, outdated: w.outdated, backend: 'coder' }))]
   },
 
   projects: () => loadConfig(),
   config: () => loadConfig(),
 
-  // Editor links to an agent's worktree, over the ssh hosts `coder config-ssh` writes (coder.<workspace>).
+  // Editor links to an agent's worktree: a local path, or the ssh hosts `coder config-ssh` writes (coder.<workspace>).
   async open({ workspace, id }) {
+    name('workspace', workspace)
+    if (await localRepo(workspace)) {
+      const path = join(homedir(), 'agents', name('id', id))
+      return { zed: `zed ${path}`, vscode: `code ${path}`, cursor: `cursor ${path}`, ssh: `cd ${path}` }
+    }
     const path = `/home/coder/agents/${name('id', id)}`
-    const host = `coder.${name('workspace', workspace)}`
+    const host = `coder.${workspace}`
     return {
       zed: `zed ssh://${host}${path}`,
       vscode: `vscode://vscode-remote/ssh-remote+${host}${path}`,
@@ -537,7 +574,11 @@ export const orch: Record<string, (input?: any) => Promise<unknown>> = {
     const { policy, agents } = await loadConfig().catch(() => ({ policy: DEFAULT_POLICY, agents: DEFAULT_AGENTS }))
     const agent = { ...DEFAULT_AGENTS[role as AgentRole], ...agents[role] }
     const env = [] as string[]
-    if (repo !== undefined) env.push(`AGENT_REPO_DIR=/home/coder/${name('repo', repo)}`)
+    const home = await agentHome(name('workspace', workspace))
+    const localPath = await localRepo(workspace)
+    // Local: the repo is the configured path. Coder: a folder in the workspace's home, if given.
+    if (localPath) env.push(`AGENT_REPO_DIR=${localPath}`)
+    else if (repo !== undefined) env.push(`AGENT_REPO_DIR=/home/coder/${name('repo', repo)}`)
     if (base !== undefined) {
       if (typeof base !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(base)) throw new Error(`invalid base: ${JSON.stringify(base)}`)
       env.push(`AGENT_BASE=${base}`)
@@ -555,7 +596,7 @@ export const orch: Record<string, (input?: any) => Promise<unknown>> = {
 If the repository has SKEL.md at its root, read it before you start and follow it; it is the team's rules for agents.${agent.prompt ? `\n\nFrom the user's skel config (role ${role}):\n${agent.prompt}` : ''}`
     task = task.trimEnd() + '\n' + decor
     // The task text travels on stdin only, never on the remote command line.
-    return ssh(workspace, ['env', ...env, 'agent-run', name('id', id)], task.trimEnd() + '\n' + rule(id) + '\n' + askRule(id))
+    return ssh(workspace, ['env', ...env, 'agent-run', name('id', id)], (task.trimEnd() + '\n' + rule(id) + '\n' + askRule(id)).replaceAll('/home/coder', home))
   },
 
   // The skeleton gets its own agent, branch and Delta thread (<id>-skeleton): the user reviews it alone,
@@ -704,7 +745,11 @@ ${verifyRule(id)}\n`,
 
   async review({ workspace, id, pr }) {
     if (!Number.isInteger(pr) || pr <= 0) throw new Error('pr must be a positive integer')
-    return ssh(workspace, ['agent-review', name('id', id), String(pr)])
+    const { agents } = await loadConfig().catch(() => ({ agents: DEFAULT_AGENTS }))
+    if (agents.reviewer && agents.reviewer.enabled === false) throw new Error('the reviewer is disabled in agents.json (agents.reviewer.enabled)')
+    const model = agents.reviewer?.model ?? DEFAULT_AGENTS.reviewer.model
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,60}$/.test(model)) throw new Error('invalid reviewer model')
+    return ssh(workspace, ['env', `REVIEW_MODEL=${model}`, 'agent-review', name('id', id), String(pr)])
   },
 
   async reviewResult({ workspace, id }) {
