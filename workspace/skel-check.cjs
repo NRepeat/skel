@@ -495,7 +495,8 @@ function main() {
   }
   // A temporary worktree of the committed HEAD, beside the agent's: temp files, builds and the project's
   // tests write there. Untracked ignored things the checks need (node_modules, generated code) are linked.
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-check-wt-'))
+  // realpath: macOS's tmpdir is a symlink, and tools that print paths relative to the cwd would climb out of it.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'skel-check-wt-')))
   scratch = { root, wt: path.join(root, 'wt') }
   git('-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-q', '--detach', scratch.wt, 'HEAD')
   for (const entry of git('ls-files', '--others', '--ignored', '--exclude-standard', '--directory').split('\n').filter(Boolean)) {
