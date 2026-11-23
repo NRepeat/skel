@@ -72,6 +72,20 @@ test('off: only orch and console; no process, require or import', async () => {
   assert.match(imp.output, /dynamic import|import\(\) is not available/)
 })
 
+test('off: no host-realm function is reachable (F1: orch.x.constructor, console.log.constructor)', async () => {
+  for (const code of [
+    "return typeof orch.workspaces.constructor('return process')()",
+    "const p = await orch.workspaces.constructor('return process')(); return typeof p",
+    "return typeof console.log.constructor('return process')()",
+    "return typeof (await orch.workspaces()).constructor.constructor('return process')()",
+    "try { await orch.boom() } catch (x) { return typeof x.constructor.constructor('return process')() }",
+    "return typeof orch.workspaces.call.constructor('return process')()",
+  ]) {
+    const r = await execute(code, fake, 'off')
+    assert.doesNotMatch(r.output, /return: "(object|function)"/, `${code} -> ${r.output}`)
+  }
+})
+
 test('policy.sandbox picks the mode; auto falls back to deno', async () => {
   const { mkdtempSync, writeFileSync } = await import('node:fs')
   const { join } = await import('node:path')

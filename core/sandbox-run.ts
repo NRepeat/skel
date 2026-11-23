@@ -120,24 +120,55 @@ function runChild(cmd: string, args: string[], code: string, api: Record<string,
   return done
 }
 
-/** off: node:vm. Values cross as JSON, as they would over the protocol. */
+/**
+ * off: node:vm. Nothing of this realm is handed in: `orch`, `console` and the promise plumbing are built
+ * inside the context by vm-compiled code, and they reach the host only through one strict-mode bridge
+ * function kept in a closure. Only strings cross it (JSON both ways), so no host object, function or
+ * prototype is reachable from the snippet (`orch.x.constructor` is the context's own Function).
+ * Still not a security boundary (same process, shared CPU/memory, V8 bugs): prefer deno or docker.
+ */
 // ponytail: the timeout only bounds awaits; a synchronous endless loop hangs `skel code` (Ctrl-C). Use deno/docker if that matters.
+const OFF_PRELUDE = `'use strict';
+(bridge) => {
+  const call = (method, args) => new Promise((resolve, reject) => {
+    bridge('call', method, JSON.stringify(args), (ok, text) => ok ? resolve(text === undefined ? undefined : JSON.parse(text)) : reject(new Error(text)))
+  })
+  const fns = Object.create(null)
+  const orch = new Proxy(Object.freeze(Object.create(null)), {
+    get: (_, m) => typeof m === 'string' ? (fns[m] ??= Object.freeze((...a) => call(m, a))) : undefined,
+    set: () => false, defineProperty: () => false, setPrototypeOf: () => false,
+  })
+  const format = (v) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
+  const log = (...a) => { bridge('log', a.map(format).join(' ')) }
+  const console = Object.freeze({ log, info: log, warn: log, error: log })
+  const AsyncFunction = (async function () {}).constructor
+  return (code) => {
+    const body = new AsyncFunction('orch', 'console', code)
+    return async () => { const v = await body(orch, console); return v === undefined ? undefined : JSON.stringify(v) }
+  }
+}`
 async function runInProcess(code: string, api: Record<string, any>): Promise<Result> {
   const s = supervisor(api)
-  const json = (v: unknown) => (v === undefined ? v : JSON.parse(JSON.stringify(v)))
-  const format = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
-  const log = (...a: unknown[]) => { s.logs.push(a.map(format).join(' ')) }
-  const proxy = new Proxy({}, { get: (_, m) => async (...a: unknown[]) => json(await s.call(String(m), json(a))) })
-  const context = vm.createContext({ orch: proxy, console: { log, info: log, warn: log, error: log } })
+  const context = vm.createContext(Object.create(null))
   // The body is compiled by a script that has importModuleDynamically, so its import() is refused;
   // compiled from here instead, it would resolve like this module's and load node:fs and the rest.
   const noImport = () => { throw new Error('import() is not available in the sandbox') }
-  const compile = vm.runInContext('(code) => new (async function () {}).constructor(code)', context, { importModuleDynamically: noImport })
+  // Strict, primitives only: it returns nothing and calls `reply` with a boolean and a string.
+  const bridge = (kind: unknown, a: unknown, b?: unknown, reply?: unknown) => {
+    if (kind === 'log') { s.logs.push(String(a)); return }
+    if (typeof reply !== 'function') return
+    let args: unknown
+    try { args = JSON.parse(String(b)) } catch { args = [] }
+    Promise.resolve()
+      .then(() => s.call(String(a), Array.isArray(args) ? args : []))
+      .then((v) => reply(true, v === undefined ? undefined : JSON.stringify(v)), (e) => reply(false, message(e)))
+  }
+  const compile = vm.runInContext(OFF_PRELUDE, context, { importModuleDynamically: noImport })(bridge)
   let timer: NodeJS.Timeout | undefined
   const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${TIMEOUT_MS / 60_000} min`)), TIMEOUT_MS) })
   try {
-    const value = await Promise.race([compile(code)(), timeout])
-    return { ok: true, output: s.output(s.done(json(value))) }
+    const text = await Promise.race([compile(code)(), timeout])
+    return { ok: true, output: s.output(s.done(text === undefined ? undefined : JSON.parse(String(text)))) }
   } catch (error) {
     return { ok: false, output: s.output(`error: ${message(error)}`) }
   } finally { clearTimeout(timer) }
