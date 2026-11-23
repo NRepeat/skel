@@ -58,7 +58,9 @@ return { round: (s.rounds?.[stage] ?? 0) + 1, critic: cfg.agents.critic.enabled,
 ## 3. Record the round
 
 Take CRITIC from `VERDICT:` of skel-critic (GO for a skipped one), GATE from `VERDICT:` of skel-gate
-(PASS for a skipped one), and the rubric scores as `{ item: 0..2 }`.
+(PASS for a skipped one), and the rubric scores as `{ item: 0..2 }`. Keep the rule ids the notes name
+(F-*, P-*, A1–A8, e.g. `src/order.ts parseOrder: F-params`): the record keeps them for `skel.lessons`,
+which skel adds to the next rework itself.
 
 ```js
 const r = await skel.recordGate({ id: '<ID>', stage: '<stage>', round: <round>, critic: '<GO | ASK_USER | REVISE>',

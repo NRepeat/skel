@@ -195,4 +195,39 @@ test('metrics: rules by project, model and stage; first pass, rounds and to-the-
   } finally { delete process.env.SKEL_HOME }
 })
 
+test('lessons and metrics never reach the client: ship sends the agent\'s summary only, templates have no place for them', async () => {
+  const { d } = await project()
+  const { chmodSync, existsSync } = await import('node:fs')
+  const home = process.env.HOME!
+  const bin = join(home, 'bin-ship')
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(join(bin, 'agent-ship'), '#!/bin/sh\n{ echo "ARGS $*"; env; cat; } > "$HOME/ship.txt"\necho shipped\n')
+  chmodSync(join(bin, 'agent-ship'), 0o755)
+  const PATH = process.env.PATH
+  process.env.PATH = `${bin}:${PATH}`
+  try {
+    mkdirSync(join(d, 'tasks', 'S-1'), { recursive: true })
+    writeFileSync(join(d, 'tasks', 'S-1', 'gates.jsonl'), RECORDS.filter((r) => r.task === 'A-1').map((r) => JSON.stringify(r)).join('\n') + '\n')
+    const lessons = await skel.lessons({ scope: 'task', id: 'S-1' }) as string[]
+    assert.ok(lessons.length)
+    await skel.recordGate({ id: 'S-1', stage: 'code', round: 3, critic: 'GO', gate: 'PASS' })
+    await skel.approval({ id: 'S-1', stage: 'ship' })
+    const state = join(home, '.agents', 'fx', 'S-1')
+    mkdirSync(state, { recursive: true })
+    writeFileSync(join(state, 'summary.md'), 'Adds the order parser.\n\n## Verification\n- npm test: 4 passed\n')
+    writeFileSync(join(state, 'public.md'), 'Orders import faster.\n')
+    assert.equal(await skel.ship({ workspace: 'fx', id: 'S-1' }), 'shipped')
+    const sent = readFileSync(join(home, 'ship.txt'), 'utf8')
+    assert.match(sent, /^ARGS S-1$/m)
+    for (const l of [...lessons, 'F-params', 'Internal, for you only', 'most common failure', 'epsilon']) assert.ok(!sent.includes(l), `ship carries no lesson: ${l}`)
+    assert.equal(await skel.clientNote({ workspace: 'fx', id: 'S-1' }), 'Orders import faster.')
+    assert.equal(existsSync(join(d, 'metrics')), false, 'nothing exported unasked')
+    // The PR body is the agent's summary.md plus the issue line, nothing skel adds.
+    const script = readFileSync(new URL('../workspace/agent-ship.sh', import.meta.url), 'utf8')
+    assert.match(script, /\{ cat "\$state\/summary\.md" 2>\/dev\/null \|\| true; echo; echo "Issue: \$issue"; \} > "\$body"/)
+    for (const t of ['delivery-report.md', 'agent-summary.md', 'handoff.md'])
+      assert.doesNotMatch(readFileSync(new URL(`../templates/${t}`, import.meta.url), 'utf8'), /lesson|metric|epsilon|ε/i, t)
+  } finally { process.env.PATH = PATH; delete process.env.SKEL_HOME }
+})
+
 const rmTasks = (d: string) => { for (const t of ['A-1', 'B-2']) writeFileSync(join(d, 'tasks', t, 'gates.jsonl'), '') }

@@ -29,6 +29,8 @@ workspaces, or on this machine for the workspaces in `projects.json` `local`. Th
   your reasons and the decisions already made. GO: proceed. ASK_USER: ask and wait. REVISE: shrink the
   plan. Skip it only for a plain imperative that names the change.
 - **Secrets** are never asked for, written or passed: not in the thread, not in `orch`, not in prompts.
+- **Metrics and lessons are internal.** Never in a PR, a tracker status, summary.md / public.md or a
+  delivery report; show metrics only when the user asks (`/skel:metrics`); lessons go into agent texts only.
 
 ## Setup and config
 

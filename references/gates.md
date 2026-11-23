@@ -70,6 +70,7 @@ await skel.escape({ id, stage: 'prompt', by: 'user', notes: '<what was wrong>' }
 ```
 
 Write the rule ids (F-*, P-*, A1–A8) into the gate notes: `recordGate` keeps them for `skel.lessons`.
+These records, lessons and metrics are internal: never in a PR, tracker, summary.md/public.md or report.
 
 ε per stage ≈ escapes / passes over the project's tasks (`skel.metrics().epsilon`). When ε at a stage is not well below the
 agents' rework rate there, the LLM layer is not helping: tighten the contracts or add a mechanical
