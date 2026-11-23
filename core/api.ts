@@ -201,6 +201,22 @@ declare const skel: {
    */
   lessons(input: { scope: 'task' | 'session' | 'project'; id?: string; role?: 'skeleton' | 'coder' | 'tester' | 'orchestrator'; since?: string; limit?: number }): Promise<string[]>
   /**
+   * /skel:metrics over every task record of this project (SKEL_HOME), since an ISO time, for one project
+   * (state.project, else the workspace). rules: most failed, by project, model and stage; stages: first-pass
+   * rate of the gate (and of the check), mean rounds, how often it went to the user (round 3 failed, or a
+   * component exhausted policy.checkAttempts); roles: per role, model and effort; disagreement: the script
+   * passed and the LLM gate said REWORK, and vice versa; epsilon: escapes / passes per gate; weekly rows for
+   * before/after. No token or cost figures: the agent runs record none. format 'json' writes
+   * <SKEL_HOME>/metrics/metrics-<date>.json too and returns file. INTERNAL: show it only when the user asks.
+   */
+  metrics(input?: { since?: string; project?: string; format?: 'json' }): Promise<{ file?: string; since: string | null; project: string | null; records: number; tasks: number;
+    rules: { rule: string; failures: number; tasks: number; byProject: Record<string, number>; byModel: Record<string, number>; byStage: Record<string, number> }[];
+    stages: Record<'prompt' | 'skeleton' | 'code', { tasks: number; gateFirstPass: number | null; meanRounds: number | null; gateToUser: number; checkFirstPass?: number | null; meanChecks?: number | null; checkToUser?: number }>;
+    roles: { role: string; model: string; effort: string | null; checks: number; checkPassRate: number | null; meanCheckMs: number | null; gates: number; gatePassRate: number | null }[];
+    disagreement: { compared: number; scriptPassGateRework: number; scriptFailGatePass: number };
+    epsilon: Record<'prompt' | 'skeleton' | 'code', { passes: number; escapes: number; epsilon: number | null }>;
+    weekly: { week: string; tasks: number; checks: number; checkPassRate: number | null; gates: number; gatePassRate: number | null; failures: number; escapes: number }[] }>
+  /**
    * The user's answer to an agent's open question; the live session continues with it. Then wait()
    * as usual. Never put a secret value in text: access is granted outside this API.
    */
@@ -1580,6 +1596,18 @@ print(json.dumps(out))`
     const from = scope === 'session' ? sessionStart(since) : null
     const records = (await readRecords(scope === 'task' ? id : undefined)).filter((r) => !from || r.at >= from)
     return lessonLines(records, { scope, role, limit })
+  },
+
+  // Internal: shown to the user only on /skel:metrics. format 'json' also writes it under <SKEL_HOME>/metrics/.
+  async metrics({ since, project, format } = {}) {
+    if (since !== undefined && (typeof since !== 'string' || Number.isNaN(Date.parse(since)))) throw new Error('since must be an ISO timestamp')
+    if (project !== undefined && typeof project !== 'string') throw new Error('project must be a string')
+    if (format !== undefined && format !== 'json') throw new Error("format must be 'json'")
+    const m = metricsOf(await readRecords(), { since: since && new Date(since).toISOString(), project })
+    if (!format) return m
+    const file = join(skelHome(), 'metrics', `metrics-${new Date().toISOString().slice(0, 10)}.json`)
+    await writeAtomic(file, JSON.stringify(m, null, 2) + '\n')
+    return { file, ...m }
   },
 
   // ε: a problem found after the stage's gate said PASS. rework() and feedback() record it themselves.

@@ -116,7 +116,7 @@ test('policy.sandbox picks the mode; auto falls back to deno', async () => {
 
 test('the read-only door refuses every method that changes something', async () => {
   const { skel, skelRead } = await import('./api.ts')
-  for (const m of ['run', 'skeleton', 'approve', 'skeletonUpdated', 'part', 'tests', 'testsReady', 'rework', 'feedback', 'review', 'ship', 'mergePr', 'setState', 'clean', 'wait', 'answer', 'recordGate', 'similar', 'remember']) {
+  for (const m of ['run', 'skeleton', 'approve', 'skeletonUpdated', 'part', 'tests', 'testsReady', 'rework', 'feedback', 'review', 'ship', 'mergePr', 'setState', 'clean', 'wait', 'answer', 'recordGate', 'escape', 'metrics', 'similar', 'remember']) {
     const r = await execute(`await skel.${m}({ workspace: 'x', id: 'A-1' })`, skelRead)
     assert.match(r.output, /does not exist/, m)
   }

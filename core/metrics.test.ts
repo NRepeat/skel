@@ -67,7 +67,7 @@ const RECORDS = [
   { at: at(16), kind: 'gate', task: 'A-1', stage: 'code', round: 2, role: 'coder', model: 'sonnet', project: 'Shop', critic: 'GO', gate: 'PASS', passed: true, rules: [], checkPassed: true },
   { at: at(17), kind: 'escape', task: 'A-1', stage: 'code', by: 'reviewer', role: 'coder', project: 'Shop' },
   { at: at(30), kind: 'check', task: 'B-2', stage: 'code', role: 'coder', model: 'haiku', project: 'Ops', passed: false, failures: [{ component: 'src/domain/pay.ts:charge', rule: 'A4' }], exhausted: ['src/domain/pay.ts:charge'], ms: 800 },
-  { at: at(31), kind: 'gate', task: 'B-2', stage: 'code', round: 1, role: 'coder', model: 'haiku', project: 'Ops', critic: 'GO', gate: 'PASS', passed: false, rules: ['A4'], checkPassed: false },
+  { at: at(31), kind: 'gate', task: 'B-2', stage: 'code', round: 1, role: 'coder', model: 'haiku', project: 'Ops', critic: 'REVISE', gate: 'PASS', passed: false, rules: ['A4'], checkPassed: false },
   { at: at(32), kind: 'gate', task: 'B-2', stage: 'code', round: 3, role: 'coder', model: 'haiku', project: 'Ops', critic: 'REVISE', gate: 'PASS', passed: false, rules: [], checkPassed: false },
 ] as any[]
 
@@ -149,4 +149,50 @@ test('lessons are injected: a rework gets the rules its agent already broke, a n
     assert.equal(await startLessons('A-1'), '', 'no records anywhere: nothing added')
   } finally { process.env.PATH = PATH; delete process.env.SKEL_HOME }
 })
+test('metrics: rules by project, model and stage; first pass, rounds and to-the-user per stage; roles; script vs gate; ε; weekly', async () => {
+  const { metricsOf } = await import('./metrics.ts')
+  const m = metricsOf(RECORDS)
+  assert.deepEqual([m.records, m.tasks], [RECORDS.length, 2])
+  assert.deepEqual(m.rules, [
+    { rule: 'A4', failures: 4, tasks: 2, byProject: { Shop: 2, Ops: 2 }, byModel: { opus: 1, sonnet: 1, haiku: 2 }, byStage: { 'skeleton check': 1, 'code gate': 2, 'code check': 1 } },
+    { rule: 'F-params', failures: 2, tasks: 1, byProject: { Shop: 2 }, byModel: { opus: 2 }, byStage: { 'skeleton check': 2 } },
+  ])
+  assert.deepEqual(m.stages, {
+    prompt: { tasks: 0, gateFirstPass: null, meanRounds: null, gateToUser: 0 },
+    skeleton: { tasks: 1, gateFirstPass: 1, meanRounds: 1, gateToUser: 0, checkFirstPass: 0, meanChecks: 3, checkToUser: 0 },
+    code: { tasks: 2, gateFirstPass: 0, meanRounds: 2.5, gateToUser: 1, checkFirstPass: 0.5, meanChecks: 1, checkToUser: 1 },
+  })
+  assert.deepEqual(m.roles, [
+    { role: 'skeleton', model: 'opus', effort: null, checks: 3, checkPassRate: 0.33, meanCheckMs: null, gates: 1, gatePassRate: 1 },
+    { role: 'coder', model: 'haiku', effort: null, checks: 1, checkPassRate: 0, meanCheckMs: 800, gates: 2, gatePassRate: 0 },
+    { role: 'coder', model: 'sonnet', effort: null, checks: 1, checkPassRate: 1, meanCheckMs: 1200, gates: 2, gatePassRate: 0.5 },
+  ])
+  // A-1 round 1: the script passed, the gate said REWORK; B-2: the script failed, the gate said PASS (twice).
+  assert.deepEqual(m.disagreement, { compared: 5, scriptPassGateRework: 1, scriptFailGatePass: 2 })
+  assert.deepEqual(m.epsilon, { prompt: { passes: 0, escapes: 0, epsilon: null }, skeleton: { passes: 1, escapes: 0, epsilon: 0 }, code: { passes: 1, escapes: 1, epsilon: 1 } })
+  assert.deepEqual(m.weekly, [
+    { week: '2026-11-02', tasks: 1, checks: 4, checkPassRate: 0.5, gates: 3, gatePassRate: 0.67, failures: 4, escapes: 1 },
+    { week: '2026-11-09', tasks: 1, checks: 1, checkPassRate: 0, gates: 2, gatePassRate: 0, failures: 2, escapes: 0 },
+  ])
+  assert.deepEqual([metricsOf(RECORDS, { since: at(30) }).tasks, metricsOf(RECORDS, { project: 'Shop' }).rules.map((r) => [r.rule, r.failures])], [1, [['A4', 2], ['F-params', 2]]])
+  assert.ok(!('cost' in m) && !JSON.stringify(m).includes('token'), 'no cost figures without token data')
+
+  // Through the API: the same numbers from the files; format json writes them under SKEL_HOME/metrics/; not in the read door.
+  const { d } = await project()
+  const { skelRead } = await import('./api.ts')
+  try {
+    for (const task of ['A-1', 'B-2']) {
+      mkdirSync(join(d, 'tasks', task), { recursive: true })
+      writeFileSync(join(d, 'tasks', task, 'gates.jsonl'), RECORDS.filter((r) => r.task === task).map((r) => JSON.stringify(r)).join('\n') + '\n')
+    }
+    assert.deepEqual(await skel.metrics(), m)
+    const j = await skel.metrics({ format: 'json', project: 'Ops' }) as any
+    assert.match(j.file, /\/metrics\/metrics-\d{4}-\d{2}-\d{2}\.json$/)
+    assert.deepEqual(JSON.parse(readFileSync(j.file, 'utf8')).epsilon, metricsOf(RECORDS, { project: 'Ops' }).epsilon)
+    assert.equal('metrics' in skelRead, false)
+    for (const [input, message] of [[{ since: 'last week' }, /since must be/], [{ format: 'csv' }, /format must be/], [{ project: 1 }, /project must be/]] as const)
+      await assert.rejects(() => skel.metrics(input), message)
+  } finally { delete process.env.SKEL_HOME }
+})
+
 const rmTasks = (d: string) => { for (const t of ['A-1', 'B-2']) writeFileSync(join(d, 'tasks', t, 'gates.jsonl'), '') }
