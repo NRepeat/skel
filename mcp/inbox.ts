@@ -6,13 +6,16 @@
 //                          shows a macOS notification once per NEW question. (`delta thread send` cannot push
 //                          here: it only sends from a thread with a running agent turn.)
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { orch } from './orch.ts'
+import { orch, skelHome } from './orch.ts'
 
 type Question = { workspace: string; id: string; question: string }
+// Installed globally, the hook runs in every project: outside a skel project, do nothing and do it fast.
+if (process.argv[2] === 'hook' && !existsSync(join(skelHome(), 'projects.json'))) process.exit(0)
 const questions = await (orch.inbox() as Promise<Question[]>).catch(() => [] as Question[])
 
 const hookText = questions.map((q) => `Agent question — ${q.id} (workspace ${q.workspace}). Relay it to the user in the thread; send their answer with orch.answer({ workspace: '${q.workspace}', id: '${q.id}', text }):\n${q.question}\n`).join('\n')

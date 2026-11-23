@@ -26,6 +26,14 @@ invariants. You review it, and the agents implement and test against it. This fo
 Coding* (arXiv 2610.38214): structural specifications cut test error about in half against the best
 behavioral ones, and let a small model come close to a large one at a fraction of the cost.
 
+On top of the paper, skel runs three agents on three branches:
+- **skeleton**: frozen once you approve it;
+- **tester**: writes tests from the contract only, and they must fail on the stubs;
+- **coder**: builds on the frozen skeleton and may not change the specs or the tests.
+
+There is a gate at every stage. The full method, the paper's results, our additions and why each choice
+was made are in **[docs/method.md](docs/method.md)**.
+
 ## What you get
 
 - **Agents**
@@ -96,7 +104,10 @@ Settings live in four files in `SKEL_HOME` (`skel config path`):
 
 ## How to work with it
 
-See [docs/workflow.md](docs/workflow.md).
+- [docs/method.md](docs/method.md): the method (Skeleton Coding), the three agents and branches, the
+  gates, and why each choice was made.
+- [docs/workflow.md](docs/workflow.md): a task step by step, and what you do at each step.
+- [docs/agent-guide.md](docs/agent-guide.md): the guide the orchestrator agent reads (`skel describe`).
 
 ## Status
 

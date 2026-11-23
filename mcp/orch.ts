@@ -1,9 +1,11 @@
 // The supervisor side of `orch`: the only code that touches Coder. The sandbox sees just the
 // methods below; the Coder URL and token stay in this process.
 import { execFile, spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { checkId, trackers } from './tracker.ts'
 
@@ -218,7 +220,7 @@ function local(command: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command[0], command.slice(1), {
       cwd: homedir(), stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, PATH: `${join(skelHome(), 'bin')}:${process.env.PATH}`, SKEL_BACKEND: 'local' },
+      env: { ...process.env, PATH: `${SCRIPTS}:${process.env.PATH}`, SKEL_BACKEND: 'local' },
     })
     let out = '', err = ''
     child.stdout.on('data', (d) => (out += d))
@@ -399,7 +401,20 @@ export const DEFAULT_TRACKER = {
   comments: false, // false: status changes only (many trackers mirror comments to clients)
   states: { start: 'In Progress', prompt: 'Prompt Review', skeleton: 'Skeleton', coding: 'Coding', question: 'Needs Input', review: 'In Review', dropped: 'Backlog' },
 }
-export const skelHome = () => process.env.SKEL_HOME ?? join(homedir(), '.skel')
+/**
+ * Where the config lives, first found wins: SKEL_HOME, else the nearest `.skel/` with a projects.json
+ * at or above the working directory (Claude Code starts MCP servers and hooks in the project, so one
+ * install serves every project, as GSD does), else ~/.skel.
+ */
+export function skelHome(): string {
+  if (process.env.SKEL_HOME) return process.env.SKEL_HOME
+  for (let dir = process.cwd(); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.skel', 'projects.json'))) return join(dir, '.skel')
+    if (dirname(dir) === dir) return join(homedir(), '.skel')
+  }
+}
+/** The agent scripts (agent-run, …) for the local backend ship next to this code, once per machine. */
+const SCRIPTS = fileURLToPath(new URL('../bin', import.meta.url))
 
 export async function loadConfig(): Promise<any> {
   const home = skelHome()
