@@ -19,8 +19,9 @@ small-fix), `workspace`, `repo`, `base`, `model`, `prompt` (the approved text), 
 user's, as quotes), `approvals` ({ prompt, skeleton, ship, drop }: { at, by: 'user' | 'autonomous', sha
 for the skeleton }, written only by `skel.approval` right after the user's yes: the hard gate), `autonomous`,
 `runner` (the last skel-runner PHASE), `parts`, `seams`, `pr`, `link`, `rounds` and `verdicts` (from
-`skel.recordGate`), `escapes`, `skeletonMode` ('agent' | 'human', overrides the config), `checks` (from
-`skel.check`: per stage, passed and failed attempts per component).
+`skel.recordGate`), `skeletonMode` ('agent' | 'human', overrides the config), `checks` (from
+`skel.check`: per stage, passed and failed attempts per component). Beside it, `gates.jsonl`: one line per
+gate round, counted check and escape (`skel.escape`), the source of `skel.lessons` and `skel.metrics`.
 
 ## 0. Resume or start
 

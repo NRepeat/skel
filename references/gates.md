@@ -59,16 +59,18 @@ the rework touches only those. skel.check writes such notes itself (`notes`). Fo
 
 ## Tracking ε (how good the gate is)
 
-Each round is a line in `<SKEL_HOME>/tasks/<id>/gates.jsonl` (`skel.recordGate`). An **escape** is a
-PASS that a later stage contradicts: the PR reviewer returns CHANGES on code the code gate passed, the
-user sends back a skeleton the skeleton gate passed, or the user rejects a prompt the prompt gate
-passed. Record it at once:
+Each round is a line in `<SKEL_HOME>/tasks/<id>/gates.jsonl` (`skel.recordGate`), beside every counted
+`skel.check` and every escape. An **escape** is a PASS that a later stage contradicts: the PR reviewer
+returns CHANGES on code the code gate passed, the user sends back a skeleton the skeleton gate passed, or
+the user rejects a prompt the prompt gate passed. `skel.rework` and `skel.feedback` record it themselves
+(once per passed round); the prompt case by hand:
 
 ```js
-const s = await skel.state({ id })
-await skel.state({ id, set: { escapes: { code: (s.escapes?.code ?? 0) + 1 } } })
+await skel.escape({ id, stage: 'prompt', by: 'user', notes: '<what was wrong>' })
 ```
 
-ε per stage ≈ escapes / passes over the project's tasks. When ε at a stage is not well below the
+Write the rule ids (F-*, P-*, A1–A8) into the gate notes: `recordGate` keeps them for `skel.lessons`.
+
+ε per stage ≈ escapes / passes over the project's tasks (`skel.metrics().epsilon`). When ε at a stage is not well below the
 agents' rework rate there, the LLM layer is not helping: tighten the contracts or add a mechanical
 check before trusting it more.

@@ -450,6 +450,11 @@ test('skel.check runs skel-check in the agent worktree (local backend), counts a
     const second = await skel.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any
     assert.deepEqual(second.exhausted, ['src/discount.js:applyCode'])
     assert.equal((await skel.state({ id: 'C-1' })).checks.code.failures, second.failures.length)
+    // Each counted check is a record for lessons and metrics; the read door's check is not.
+    const recs = readFileSync(join(conf, 'tasks', 'C-1', 'gates.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    assert.deepEqual(recs.map((x) => [x.kind, x.stage, x.agent, x.role, x.passed]), [['check', 'skeleton', 'C-1-skeleton', 'skeleton', true], ['check', 'code', 'C-1', 'coder', false], ['check', 'code', 'C-1', 'coder', false]])
+    assert.deepEqual(recs[2].failures.find((f: any) => f.rule === 'region-unfilled'), { component: 'src/discount.js:applyCode', rule: 'region-unfilled' })
+    assert.deepEqual([recs[2].attempts['src/discount.js:applyCode'], recs[2].exhausted, recs[1].model, typeof recs[1].ms], [2, ['src/discount.js:applyCode'], 'sonnet', 'number'])
     w(join(wt, 'src/discount.js'), IMPL()); g('commit', '-qam', 'fix')
     assert.equal((await skel.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any).passed, true)
 

@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { checkId, trackers } from './tracker.ts'
+import { lessonLines, metricsOf, ruleIds, type Rec } from './metrics.ts'
 
 const run = promisify(execFile)
 
@@ -92,6 +93,8 @@ declare const skel: {
    * (F-*, P-*: references/functions.md, patterns.md) and, with .skel/architecture.json, both stages the
    * architecture rules A1-A8 (references/architecture.md); each is filed by severity (policy.checks,
    * architecture.severity): failures, or warnings, which never fail the check and go to skel-gate.
+   * Each counted check is also a record in gates.jsonl (kind 'check': stage, agent, role, model, effort,
+   * passed, failing component + rule pairs, attempts, exhausted, ms), read by lessons() and metrics().
    */
   check(input: { workspace: string; id: string; stage: 'skeleton' | 'code' }): Promise<{ passed: boolean; failures: { component: string; rule: string; detail: string; counterexample?: string }[]; warnings: { component: string; rule: string; detail: string }[]; skipped: string[]; checked: string[]; mutation?: string; attempts: Record<string, number>; exhausted: string[]; notes: string | null }>
   /**
@@ -177,9 +180,17 @@ declare const skel: {
   state(input: { id: string; set?: Record<string, unknown> }): Promise<Record<string, any>>
   /**
    * Record one gate round: appends to <SKEL_HOME>/tasks/<id>/gates.jsonl and sets rounds[stage] and
-   * verdicts[stage] in the state. passed = critic GO and gate PASS.
+   * verdicts[stage] in the state. passed = critic GO and gate PASS. The line (kind 'gate') also carries the
+   * rule ids the notes name (F-*, P-*, A1-A8: write them in the notes), the judged role, model and effort,
+   * the judges' models, and checkPassed (skel.check's last verdict on the stage, null for the prompt).
    */
   recordGate(input: { id: string; stage: 'prompt' | 'skeleton' | 'code'; round: number; critic: 'GO' | 'ASK_USER' | 'REVISE'; gate: 'PASS' | 'REWORK'; scores?: Record<string, number>; notes?: string }): Promise<{ passed: boolean; round: number; state: Record<string, any> }>
+  /**
+   * An escape (ε): a problem found after the stage's gate said PASS, by the user or the PR reviewer. rework()
+   * and feedback() record it themselves (once per passed round); call this for the rest, e.g. the user rejects a
+   * prompt the prompt gate passed. Appends a kind 'escape' line to gates.jsonl.
+   */
+  escape(input: { id: string; stage: 'prompt' | 'skeleton' | 'code'; by?: 'user' | 'reviewer'; notes?: string }): Promise<Record<string, unknown>>
   /**
    * The user's answer to an agent's open question; the live session continues with it. Then wait()
    * as usual. Never put a secret value in text: access is granted outside this API.
@@ -191,14 +202,15 @@ declare const skel: {
   review(input: { workspace: string; id: string; pr: number }): Promise<string>
   /** The latest review: status running | done, verdict APPROVE | CHANGES | ERROR (null while running), round, review text. */
   reviewResult(input: { workspace: string; id: string }): Promise<{ status: string | null; verdict: string | null; round: number | null; review: string | null }>
-  /** rework() with the reviewer's latest review as the notes; then wait() and ship() again to update the PR. */
+  /** rework() with the reviewer's latest review as the notes (by 'reviewer': an escape of the passed code gate); then wait() and ship() again to update the PR. */
   feedback(input: { workspace: string; id: string }): Promise<string>
   /**
    * Send the agent back for rework with your own notes (the user's or yours), with or without a PR.
    * The notes plus the verification rule go to ~/.agents/<id>/rework.md, the live session is told
-   * to address every item, and summary.md is cleared so wait() blocks until the new one.
+   * to address every item, and summary.md is cleared so wait() blocks until the new one. by: who found it
+   * (default 'user'); after a passed gate on that stage (skeleton for <id>-skeleton, else code) it records an escape.
    */
-  rework(input: { workspace: string; id: string; notes: string }): Promise<string>
+  rework(input: { workspace: string; id: string; notes: string; by?: 'user' | 'reviewer' }): Promise<string>
   /** The agent's public.md: 1–3 plain sentences for the client / PM. null until written. */
   clientNote(input: { workspace: string; id: string }): Promise<string | null>
   /** Recent Delta threads on the user's Mac, newest first (agent sessions sync there). */
@@ -639,6 +651,56 @@ async function writeState(id: string, set: Record<string, unknown>): Promise<Rec
 }
 
 /**
+ * The task's records, one JSON line each in <SKEL_HOME>/tasks/<id>/gates.jsonl (Rec in metrics.ts): every
+ * gate round, every counted check, every escape. Append-only; lessons() and metrics() read nothing else.
+ */
+async function appendRecord(id: string, rec: Record<string, unknown>) {
+  await mkdir(taskDir(id), { recursive: true })
+  await appendFile(join(taskDir(id), 'gates.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...rec }) + '\n')
+}
+/** The records of one task, or of every task of this project; a line that is no JSON object is skipped. */
+async function readRecords(id?: string): Promise<Rec[]> {
+  const root = join(skelHome(), 'tasks')
+  const ids = id !== undefined ? [name('id', id)] : (await readdir(root).catch(() => [] as string[])).filter((d) => NAME.test(d))
+  const out: Rec[] = []
+  for (const task of ids) {
+    for (const line of (await readFile(join(root, task, 'gates.jsonl'), 'utf8').catch(() => '')).split('\n')) {
+      let r: unknown
+      try { r = JSON.parse(line) } catch { continue }
+      if (isPlain(r) && typeof r.at === 'string') out.push({ kind: 'gate', ...r, task } as Rec)
+    }
+  }
+  return out
+}
+/** Whose work a stage judges (the orchestrator writes the prompt), with that agent's model and effort from the config. */
+function judged(cfg: any, state: Record<string, any>, stage: string): { role: string; model?: string; effort?: string; project: string | null } {
+  const project = state.project ?? state.workspace ?? null
+  if (stage === 'prompt') return { role: 'orchestrator', project }
+  const role = stage === 'skeleton' ? 'skeleton' : 'coder'
+  const a = cfg.agents?.[role] ?? DEFAULT_AGENTS[role as AgentRole]
+  // The hard label (state.model) gives the coder its model.
+  return { role, model: (role === 'coder' && state.model) || a.model, effort: a.effort, project }
+}
+/** The agent a rework goes to, by its id: <id>-skeleton, <id>-tests, else the coder (or a part). */
+const roleOf = (agent: string) => agent.endsWith('-skeleton') ? 'skeleton' : agent.endsWith('-tests') ? 'tester' : 'coder'
+/** The start of a 'session' for lessons(): since, else local midnight today. */
+function sessionStart(since: unknown): string {
+  if (since === undefined) { const d = new Date(); d.setHours(0, 0, 0, 0); return d.toISOString() }
+  if (typeof since !== 'string' || Number.isNaN(Date.parse(since))) throw new Error('since must be an ISO timestamp')
+  return new Date(since).toISOString()
+}
+/**
+ * Lessons in agent-facing text (task, rework): never in anything that reaches the PR, the tracker or the client,
+ * and the agent is told so. Empty when there is nothing to say.
+ */
+export const lessonsRule = (title: string, lines: string[], task: string) => lines.length ? `
+## ${title}
+Internal, for you only: never copy these lines into summary.md, public.md, commit messages or the PR.
+${lines.map((l) => `- ${l}`).join('\n')}
+Where the skel CLI is on PATH, \`echo 'return await skel.lessons({ scope: "task", id: "${task}" })' | skel code --read\` lists them again.
+` : ''
+
+/**
  * Which agents' questions belong to this project: workspaces its projects.json maps (projects, local),
  * and only the agents of tasks recorded under its tasks/ (<id>, <id>-skeleton, <id>-tests, <id>-<part>,
  * and any id the state lists under agents). No task state: nothing is this project's yet.
@@ -1003,6 +1065,7 @@ async function runCheck({ workspace, id, stage }: any = {}, record: boolean) {
   // The verdict comes back on one stdout line tagged with a nonce that only skel-check reads (stdin), so
   // nothing the checked code or the project's tests print can stand in for it.
   const nonce = randomUUID()
+  const t0 = Date.now()
   const out = await ssh(workspace, ['skel-check', ...args], `${nonce}\n${pseudo ?? ''}`)
     .catch((e) => { throw new Error(/skel-check/.test(e.message) && /not found|ENOENT/.test(e.message) ? `skel-check is not installed in ${workspace}: \`skel workspace setup ${workspace}\` (Coder) or \`skel install\` (local)` : e.message) })
   const r = parseCheckResult(out, nonce)
@@ -1011,7 +1074,15 @@ async function runCheck({ workspace, id, stage }: any = {}, record: boolean) {
   if (record) for (const c of new Set<string>(r.failures.map((f: CheckFailure) => f.component))) attempts[c] = (attempts[c] ?? 0) + 1
   const failing = new Set(r.failures.map((f: CheckFailure) => f.component))
   const exhausted = Object.entries(attempts).filter(([c, n]) => failing.has(c) && n >= cfg.policy.checkAttempts).map(([c]) => c)
-  if (record) await writeState(id, { checks: { [stage]: { passed: r.passed, sha: r.head ?? null, at: new Date().toISOString(), failures: r.failures.length, attempts } } })
+  if (record) {
+    const ms = Date.now() - t0
+    await writeState(id, { checks: { [stage]: { passed: r.passed, sha: r.head ?? null, at: new Date().toISOString(), failures: r.failures.length, attempts } } })
+    // The model the agent actually ran with (agent-run writes it), else the role's from the config.
+    const model = (await read(workspace, `${p.state}/model`).catch(() => null))?.trim().slice(0, 60)
+    await appendRecord(id, { kind: 'check', stage, agent, ...judged(cfg, state, stage), ...(model ? { model } : {}), passed: r.passed, sha: r.head ?? null,
+      failures: r.failures.map((f: CheckFailure) => ({ component: f.component, rule: f.rule })),
+      attempts: Object.fromEntries([...failing].map((c) => [c, attempts[c]])), exhausted, ms })
+  }
   return { ...r, attempts, exhausted, notes: checkNotes(stage, r.failures) }
 }
 /** skel-check's verdict: exactly one `@@SKEL-RESULT <nonce> <json>` line. */
@@ -1040,6 +1111,23 @@ async function runArch({ workspace, repo }: any = {}, save: boolean) {
   const trend = createRequire(import.meta.url)('../workspace/skel-lib/arch.cjs').trend(report, all[workspace] ?? null)
   if (save) { await mkdir(dirname(file), { recursive: true }); all[workspace] = report; await writeFile(file, JSON.stringify(all, null, 2) + '\n') }
   return { ...report, trend }
+}
+
+/**
+ * A rework after the stage's gate passed is an escape (references/gates.md, Tracking ε): recorded once per
+ * passed round, so the check reworks that follow it do not count again.
+ */
+async function escapeIfPassed(task: string, stage: string, by: string, notes: string) {
+  const last = (await readRecords(task)).filter((r) => r.stage === stage && r.kind !== 'check').at(-1)
+  if (last?.kind === 'gate' && last.passed) await skel.escape({ id: task, stage, by, notes })
+}
+/** The rework file an agent gets: the notes, then its own rule. */
+export async function reworkText(id: string, notes: string): Promise<string> {
+  // A tester is never asked for the coder's checks: it keeps its own rule (test files only, red run).
+  const rule = id.endsWith('-tests')
+    ? '\nKeep to the "Tests from the contract" rule in your task: test files only, never the implementation, and a new red run in "## Verification".'
+    : verifyRule(id)
+  return `# Rework requested\n\n${notes.trim()}\n${rule}\n`
 }
 
 /** The skeleton's commit, or null when this task has no skeleton agent (a small fix). */
@@ -1392,17 +1480,17 @@ ${verifyRule(id)}\n`,
   async feedback({ workspace, id }) {
     const review = await read(workspace, `${reviewDir(await paths(workspace, id))}/review.md`)
     if (!review) throw new Error(`no review for ${id} yet; review() and wait({ for: 'review' }) first`)
-    return skel.rework({ workspace, id, notes: `The PR reviewer requested changes. For every required item: reproduce it, fix it, add a test where it applies. Respond to optional items too.\n\n${review}` })
+    return skel.rework({ workspace, id, by: 'reviewer', notes: `The PR reviewer requested changes. For every required item: reproduce it, fix it, add a test where it applies. Respond to optional items too.\n\n${review}` })
   },
 
-  async rework({ workspace, id, notes }) {
+  // by: who found the problem ('reviewer' from feedback()); after a passed gate on that stage it is an escape.
+  async rework({ workspace, id, notes, by = 'user' }) {
     name('id', id)
     if (typeof notes !== 'string' || !notes.trim()) throw new Error('notes are empty')
-    // A tester is never asked for the coder's checks: it keeps its own rule (test files only, red run).
-    const rule = id.endsWith('-tests')
-      ? '\nKeep to the "Tests from the contract" rule in your task: test files only, never the implementation, and a new red run in "## Verification".'
-      : verifyRule(id)
-    return deliver(workspace, id, 'rework', `# Rework requested\n\n${notes.trim()}\n${rule}\n`,
+    if (!['user', 'reviewer'].includes(by)) throw new Error("by must be 'user' or 'reviewer'")
+    const task = await taskOf(id)
+    await escapeIfPassed(task, roleOf(id) === 'skeleton' ? 'skeleton' : 'code', by, notes)
+    return deliver(workspace, id, 'rework', await reworkText(id, notes),
       (file, marker) => `The user sent this work back for rework [${marker}]. Read ${file} and address every item, then follow its Verification section, commit locally (do not push), and rewrite summary.md (with ## Verification) and public.md.`)
   },
 
@@ -1453,10 +1541,24 @@ print(json.dumps(out))`
     if (notes !== undefined && typeof notes !== 'string') throw new Error('notes must be a string')
     const passed = critic === 'GO' && gate === 'PASS'
     const at = new Date().toISOString()
-    await mkdir(taskDir(id), { recursive: true })
-    await appendFile(join(taskDir(id), 'gates.jsonl'), JSON.stringify({ at, stage, round, critic, gate, passed, scores, notes }) + '\n')
+    const [s, cfg] = [await readState(id), await configOrDefaults()]
+    // checkPassed: the script's last verdict on this stage, for the script-vs-LLM disagreement in metrics().
+    const check = stage === 'prompt' ? undefined : s.checks?.[stage]
+    await appendRecord(id, { kind: 'gate', at, stage, round, critic, gate, passed, scores, notes, rules: ruleIds(notes), ...judged(cfg, s, stage),
+      judges: { critic: cfg.agents?.critic?.model, gate: cfg.agents?.gate?.model }, checkPassed: typeof check?.passed === 'boolean' ? check.passed : null })
     const state = await writeState(id, { rounds: { [stage]: round }, verdicts: { [stage]: { critic, gate, passed, at } } })
     return { passed, round, state }
+  },
+
+  // ε: a problem found after the stage's gate said PASS. rework() and feedback() record it themselves.
+  async escape({ id, stage, by = 'user', notes } = {}) {
+    name('id', id)
+    if (!['prompt', 'skeleton', 'code'].includes(stage)) throw new Error('stage must be prompt, skeleton or code')
+    if (!['user', 'reviewer'].includes(by)) throw new Error("by must be 'user' or 'reviewer'")
+    if (notes !== undefined && typeof notes !== 'string') throw new Error('notes must be a string')
+    const rec = { kind: 'escape', at: new Date().toISOString(), stage, by, ...(notes ? { notes: notes.slice(0, 500) } : {}), ...judged(await configOrDefaults(), await readState(id), stage) }
+    await appendRecord(id, rec)
+    return rec
   },
 
   async answer({ workspace, id, text }) {
