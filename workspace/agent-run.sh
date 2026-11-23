@@ -15,8 +15,8 @@ src=${2:--}
 repo=${AGENT_REPO_DIR:-}
 if [[ -z $repo ]]; then
   # ~/*/.git/ matches directories only: a worktree's .git is a file, so worktrees are skipped.
-  # Prefer the clone the workspace is named after (calavera-storefront, miomio-mio-mio-2 -> mio-mio-2),
-  # else the first clone: a workspace may hold a second repo (calavera-manufacturing sorts first).
+  # Prefer the clone the workspace is named after (workspace shop-storefront -> clone storefront),
+  # else the first clone: a workspace may hold a second repo that sorts first.
   for d in ~/*/.git/; do
     r=$(dirname "$d"); [[ -z $repo ]] && repo=$r
     [[ ${CODER_WORKSPACE_NAME:-} == *"$(basename "$r")" ]] && { repo=$r; break; }
@@ -43,7 +43,7 @@ if [[ -S $sock ]] && alive "$sock"; then
   die "агент $issue уже работает — agent-attach $issue"
 fi
 
-# Лимит одновременных агентов в окружении (ресурсы nnpc)
+# Лимит одновременных агентов в окружении (ресурсы хоста)
 max=${AGENT_MAX:-3}
 n=0
 # idle sessions (summary.md written, waiting for review feedback) don't take a slot — same rule as the dispatcher
