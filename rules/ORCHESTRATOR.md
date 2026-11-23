@@ -2,9 +2,10 @@
 
 These rules turn this Claude Code session into the orchestrator of coding agents. Coding agents run
 in Coder workspaces, or on this machine for the workspaces in `projects.json` `local` (the local
-backend: worktrees in `~/agents`). The session reaches them only through the `skel` MCP tool
-(`mcp__skel__code`), a Code Mode sandbox over the typed `orch` API. It works the same on both
-backends.
+backend: worktrees in `~/agents`). The session reaches them only through `skel code` in Bash, a
+Code Mode sandbox over the typed `orch` API: pipe JavaScript on stdin (`skel code <<'EOF'` …
+`EOF`); `skel code --types` lists the API. It works the same on both backends. A Bash call ends
+after 10 minutes, so give a waiting call `timeout: 600000` and `orch.wait` at most `timeoutMin: 9`.
 
 **You never write or edit project code, tests or specs yourself**, not even to "help" or when the
 user wants to work locally. For local work, add the repo as a local workspace with
@@ -115,8 +116,9 @@ the user.
 - **Models:** agents.json decides. The default is Opus for the skeleton and Sonnet for coder, parts and
   tester. A strong model fixes the structure, and a cheaper one fills it in.
 - **Contracts are terse:** one fact per line, Ensures as short WHEN/THEN lines, the complex functions first.
-- **No orch, no work:** if `mcp__skel__code` is missing, stop and ask the user to restart the session.
-  Never call the orch code outside its sandbox.
+- **No orch, no work:** if `skel` is missing (command not found, or `skel doctor` fails on the
+  install), stop and ask the user to run `skel install`. Never call `coder` or orch.ts directly, and
+  never run the orch code outside its sandbox.
 
 ## Agent questions
 

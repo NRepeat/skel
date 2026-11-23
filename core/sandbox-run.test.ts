@@ -1,11 +1,37 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { execute } from './server.ts'
+import { execute } from './sandbox-run.ts'
 
 const fake = {
   async workspaces() { return [{ name: 'demo-app', status: 'running', outdated: false }] },
   async boom() { throw new Error('nope') },
 }
+
+test('skel code: --types prints the API, a snippet on stdin runs, --read refuses writes', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const { mkdtempSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir, homedir } = await import('node:os')
+  // A bare HOME and cwd, so the CLI uses this package's core/, not an installed runtime.
+  const tmp = mkdtempSync(join(tmpdir(), 'skel-cli-'))
+  const cli = new URL('../bin/skel.mjs', import.meta.url).pathname
+  const skel = (argv: string[], input?: string) => spawnSync('node', [cli, 'code', ...argv], {
+    cwd: tmp, input, encoding: 'utf8',
+    env: { ...process.env, HOME: tmp, DOCKER_CONFIG: join(homedir(), '.docker'), SKEL_HOME: new URL('../examples/skel', import.meta.url).pathname },
+  })
+  const types = skel(['--types'])
+  assert.equal(types.status, 0)
+  assert.match(types.stdout, /declare const orch/)
+  assert.match(types.stdout, /ship\(/)
+  assert.doesNotMatch(skel(['--read', '--types']).stdout, /ship\(/)
+  const run = skel([], 'return (await orch.config()).policy.ship')
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(run.stdout.trim(), 'return: "pr"')
+  assert.equal(skel(['-e', 'console.log(1 + 1)']).stdout.trim(), '2')
+  const refused = skel(['--read'], 'await orch.ship({ workspace: "x", id: "A-1" })')
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, /orch\.ship does not exist/)
+})
 
 test('code calls the injected api and reads results back', async () => {
   const r = await execute('const [w] = await orch.workspaces(); console.log(w.name); return w.status', fake)

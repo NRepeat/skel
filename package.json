@@ -8,7 +8,7 @@
   },
   "files": [
     "bin",
-    "mcp",
+    "core",
     "agents",
     "commands",
     "rules",
@@ -18,7 +18,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "cd mcp && npm test"
+    "test": "cd core && npm test"
   },
   "engines": {
     "node": ">=22.6"

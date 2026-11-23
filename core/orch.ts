@@ -403,7 +403,7 @@ export const DEFAULT_TRACKER = {
 }
 /**
  * Where the config lives, first found wins: SKEL_HOME, else the nearest `.skel/` with a projects.json
- * at or above the working directory (Claude Code starts MCP servers and hooks in the project, so one
+ * at or above the working directory (Claude Code runs `skel code` and hooks in the project, so one
  * install serves every project, as GSD does), else ~/.skel.
  */
 export function skelHome(): string {
@@ -856,7 +856,7 @@ ${verifyRule(id)}\n`,
   },
 }
 
-/** The read-only door (MCP `orch-read`, for reviewers): these methods and nothing else. */
+/** The read-only door (`skel code --read`, for reviewers): these methods and nothing else. */
 const READ = ['workspaces', 'projects', 'config', 'link', 'open', 'issue', 'findIssues', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads', 'similar'] as const
 export const orchRead: typeof orch = Object.fromEntries(READ.map((m) => [m, orch[m]]))
 

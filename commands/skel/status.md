@@ -2,7 +2,7 @@
 description: Show every skel agent and where each task stands
 ---
 
-With one `mcp__skel__code` call:
+With one `skel code` call (JavaScript on stdin; `skel code --types` lists the API):
 1. Read `orch.workspaces()`.
 2. For every running workspace, read `orch.agents()`.
 3. For each agent, read `orch.summary()`.

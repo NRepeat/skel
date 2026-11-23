@@ -1,7 +1,7 @@
 # The method
 
 skel implements **Skeleton Coding** (Golatkar, Achille et al., *Skeleton Coding: Program Structure as a
-Specification for Agents*, arXiv 2610.38214). It adds a few things the paper suggests but does not
+Specification for Agents*, [arXiv 2610.38214](https://arxiv.org/html/2610.38214v1)). It adds a few things the paper suggests but does not
 build: separate branches and agents for structure, tests and code, a tester that never sees the code,
 and gates that check each stage.
 
@@ -77,6 +77,9 @@ main ──┬─▶ agent/<ID>-skeleton   skeleton agent (Opus): spec/ only, th
 A gate is `critic` and `gate-reviewer`, run in parallel at three points: the prompt, the skeleton and
 the code. Both must pass. Otherwise their notes go back for rework, at most 2 rounds, and then the
 gate brings the work to you.
+The gates follow Agent GPA ([arXiv 2510.08847](https://arxiv.org/html/2510.08847)): goal (the prompt
+gate), plan (the skeleton gate) and action (the code gate) are checked separately, each with rubric
+evidence.
 - **`critic`** checks your words and earlier decisions against the artifact: was it asked for, is
   anything out of scope, is there a smaller step?
 - **`gate-reviewer`** has two layers, mechanical checks first (Prop 3.2):
@@ -103,3 +106,10 @@ gate brings the work to you.
 | Mechanical checks before the LLM gate | Prop 3.2: an informal judge only helps when it errs rarely |
 | Per-component rework | Prop 3.1: the retry cost adds instead of multiplying |
 | Your yes on the prompt and the skeleton | You control the structure, the step where your judgement adds the most |
+
+## References
+
+- Golatkar, Achille, Zabounidis et al. *Skeleton Coding: Program Structure as a Specification for
+  Agents*. arXiv:2610.38214. https://arxiv.org/html/2610.38214v1
+- Jia, Huang, Vytla et al. *What Is Your Agent's GPA? A Framework for Evaluating Agent Goal-Plan-Action
+  Alignment*. arXiv:2510.08847. https://arxiv.org/html/2510.08847

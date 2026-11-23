@@ -1,18 +1,20 @@
 # skel — guide for the agent operating it
 
-You are the orchestrator. Coding agents run in Coder workspaces; you reach them only through the
-MCP tool `mcp__skel__code` (JavaScript against `orch`, in a sandbox). You set skel up and change its
-config with the `skel` CLI in Bash. Follow `ORCHESTRATOR.md` for the task flow.
+You are the orchestrator. Coding agents run in Coder workspaces; you reach them only through
+`skel code` in Bash (JavaScript on stdin against `orch`, in a sandbox; `skel code --types` lists
+the API). You set skel up and change its config with the other `skel` commands. Follow
+`ORCHESTRATOR.md` for the task flow.
 
 ## Install and project
 
-- skel is installed once per machine: `skel install` puts the runtime in `~/.claude/skel/` (MCP
-  server, agent scripts, rules, docs, examples), the commands, the agents, the MCP servers `skel` and
-  `skel-read` and the inbox hook into `~/.claude`. `--local` does the same into `./.claude`.
+- skel is installed once per machine: `skel install` puts the runtime in `~/.claude/skel/` (the orch
+  API and sandbox in `core/`, agent scripts, rules, docs, examples), the commands, the agents, the
+  `Bash(skel *)` permission and the inbox hook into `~/.claude`. `--local` does the same into
+  `./.claude`. There is no MCP server.
 - A project holds only its config: `skel init` in its folder writes `.skel/` and one import line in
   `CLAUDE.md`. Never copy code into a project.
 - The config is found like this, first wins: `SKEL_HOME`, else the nearest `.skel/projects.json` at
-  or above the working directory, else `~/.skel`. The MCP server and every `skel` command use the
+  or above the working directory, else `~/.skel`. `skel code` and every other `skel` command use the
   same rule, so run `skel` from the project folder.
 - The method (Skeleton Coding, three branches, tester, gates): `~/.claude/skel/docs/method.md`.
 
@@ -51,7 +53,11 @@ Coding agents also read `SKEL.md` at their repo's root when it exists.
   - `skel config set agents.critic.enabled false`
   - `skel config set tracker.adapter github`
   - `skel config set projects.projects.Shop '{"web":"shop-web"}'`
-- `skel doctor`: checks tools, the install, the project's `.skel/`, config, Coder login, MCP and
+- `skel code [--read] [-e '<js>']`: runs the JavaScript on stdin (or `-e`) as the body of an async
+  function with `orch` in scope; prints its `console.log` lines and `return: <value>`, exits 1 on an
+  error. `--types` prints the API; `--read` allows only the read methods.
+  - `echo 'return (await orch.config()).policy' | skel code`
+- `skel doctor`: checks tools, the install, the project's `.skel/`, config, Coder login and
   tracker access. Run it after every change, and fix each FAIL line as it says.
 - `skel init`: creates the project's `.skel/` when `skel doctor` says it is missing.
 - `skel workspace setup <workspace>`: installs the agent scripts in a Coder workspace. Run it once

@@ -40,18 +40,18 @@ was made are in **[docs/method.md](docs/method.md)**.
   - `critic`: checks every plan against your words and your earlier decisions.
   - `gate-reviewer`: a checklist plus a 0–2 rubric, with evidence for every score.
   - `task-runner`: drives one task through the phases.
-- **MCP server `skel`**
-  - A Code Mode tool: the model writes JavaScript against a typed `orch` API.
+- **Code Mode: `skel code`** (no MCP server; markdown and a CLI only, like GSD)
+  - The model pipes JavaScript against a typed `orch` API into `skel code`; `skel code --types` prints the API.
   - The code runs in a Docker sandbox with no network, no files and no environment.
-  - Coder credentials stay outside the sandbox.
-  - `skel-read` is the same tool restricted to read-only calls, for reviewers.
+  - Coder credentials stay in the CLI process, outside the sandbox, and are never printed.
+  - `skel code --read` allows only the read-only calls, for reviewers.
 - **Task memory**
   - Finished tasks go into sqlite-vec with local multilingual embeddings, plus keyword search.
   - New tasks start from similar past ones.
 - **Commands**
   - `/skel:task`, `/skel:issue`, `/skel:status`, `/skel:inbox`, `/skel:ship`, `/skel:drop`, `/skel:handoff`, `/skel:config`.
   - An inbox hook brings agents' questions into your session.
-- **CLI `skel`:** install, config, doctor and workspace setup. The orchestrator runs it too.
+- **CLI `skel`:** install, config, doctor, workspace setup and `code`. The orchestrator runs it too.
 - **Optional:** Delta, which syncs the agents' sessions to one sidebar with one thread per agent.
 
 ## Requirements
@@ -81,15 +81,33 @@ claude                               # then run /skel:setup
 ```
 
 `skel install` puts everything under `~/.claude` and touches no project:
-- the runtime in `~/.claude/skel/`: the MCP server (`mcp/`, its dependencies installed once), the
+- the runtime in `~/.claude/skel/`: the orch API and its sandbox (`core/`, no dependencies), the
   local agent scripts (`bin/`), `workspace/`, the rules, the docs and the config examples;
 - the sandbox image `orch-sandbox` (when Docker is there);
 - the commands in `~/.claude/commands/skel/` and the agents in `~/.claude/agents/`;
-- the MCP servers `skel` and `skel-read` (user scope) and the inbox hook in `~/.claude/settings.json`.
+- the permission `Bash(skel *)` and the inbox hook in `~/.claude/settings.json`.
 
 It does not edit `~/.claude/CLAUDE.md`. Projects opened afterwards need no restart; only sessions
-already open do. The MCP server and the hook find a project's config from the folder Claude Code runs
-in (the nearest `.skel/`); outside a skel project the hook does nothing.
+already open do. `skel code` and the hook find a project's config from the folder Claude Code runs
+in (the nearest `.skel/`); outside a skel project the hook does nothing. `skel` must be on PATH
+(step 1), since the agents call it.
+
+Earlier versions served `orch` as the MCP servers `skel` and `skel-read`. `skel install` and
+`skel uninstall` remove those registrations and their `mcp__skel__code` / `mcp__skel-read__code`
+permissions.
+
+**Optional: keep the orchestrator off Coder.** To make `skel code` the only way the session reaches
+Coder, deny the Coder CLI in `~/.claude/settings.json` (skel does not add this for you):
+
+```json
+{ "permissions": { "deny": ["Bash(coder *)"] } }
+```
+
+`skel code` still works: it runs `coder` from its own process, not through Claude Code's Bash tool.
+
+**Trade-off of a CLI instead of MCP:** a subagent's Bash cannot be limited per command. So the
+gate-reviewer keeping to `skel code --read` is a written rule in its prompt plus the `--read` flag,
+not a tool restriction as the read-only MCP server was.
 
 `skel init` writes `./.skel/{projects,agents,tracker,policy}.json` and `./.skel/prompts/`, and adds
 `@~/.claude/skel/rules/ORCHESTRATOR.md` to `./CLAUDE.md`. No code goes into the project.
@@ -134,3 +152,11 @@ Next:
 - built-in Codex and Gemini runtimes, and a Jira tracker;
 - evals from strands-agents/evals for the gate metrics;
 - a public release.
+
+## References
+
+- Golatkar, Achille, Zabounidis et al. "Skeleton Coding: Program Structure as a Specification for
+  Agents", arXiv:2610.38214, https://arxiv.org/html/2610.38214v1. The method skel implements.
+- Jia, Huang, Vytla et al. "What Is Your Agent's GPA? A Framework for Evaluating Agent Goal-Plan-Action
+  Alignment", arXiv:2510.08847, https://arxiv.org/html/2510.08847. The basis of the gate design: goal,
+  plan and action are judged separately, by reference-free LLM judges with rubrics backed by evidence.

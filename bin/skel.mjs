@@ -8,7 +8,8 @@
 //   skel init                                         in a project: ./.skel config + one import in ./CLAUDE.md
 //   skel config    list | path | get <file>.<key> | set <file>.<key> <value>
 //   skel sync                                         re-render the agents; project overrides go to ./.claude/agents
-//   skel doctor                                       check tools, install, config, MCP and access
+//   skel doctor                                       check tools, install, config and access
+//   skel code      [--read] [--types] [-e '<js>']     run JS (stdin) against `orch` in the sandbox; --types: the API
 //   skel workspace setup <workspace>                  install the agent scripts into a Coder workspace
 //   skel local add <name> <repo path>                 develop a repo on THIS machine (no Coder): deps + map
 //   skel local remove <name>                          stop treating <name> as local
@@ -17,10 +18,10 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const NAME = 'skel' // the one place the name lives: commands /skel:*, MCP skel / skel-read, .skel
+const NAME = 'skel' // the one place the name lives: commands /skel:*, Bash(skel *), .skel
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const FILES = ['projects', 'agents', 'tracker', 'policy']
 const [cmd = 'help', ...rest] = process.argv.slice(2)
@@ -31,9 +32,9 @@ const dry = flags.has('--dry-run')
 // The install: once per machine in ~/.claude, or in ./.claude with --local. A command other than
 // install finds a local install in the current folder first, as Claude Code itself would load it.
 const localDir = resolve('.claude')
-const isLocal = flags.has('--local') || (cmd !== 'install' && existsSync(join(localDir, NAME, 'mcp', 'server.ts')))
+const isLocal = flags.has('--local') || (cmd !== 'install' && existsSync(join(localDir, NAME)))
 const claudeDir = isLocal ? localDir : join(homedir(), '.claude')
-const R = join(claudeDir, NAME) // the runtime: mcp/, bin/, workspace/, rules/, docs/, examples/
+const R = join(claudeDir, NAME) // the runtime: core/, bin/, workspace/, rules/, docs/, examples/
 const scope = isLocal ? 'project' : 'user'
 const nodeFlags = Number(process.versions.node.split('.')[0]) < 23 ? ['--experimental-strip-types'] : []
 /** A file of the runtime when installed, else the package's own copy. */
@@ -60,12 +61,15 @@ const die = (m) => { console.error(`${NAME}: ${m}`); process.exit(1) }
 // Files skel renders carry this mark, so sync/uninstall never touch a user's own agent of the same name.
 const MARK = `<!-- managed by ${NAME}: edit .${NAME}/agents.json or .${NAME}/prompts, then \`${NAME} sync\` -->`
 const isOurs = (p) => { const t = readFileSync(p, 'utf8'); return t.includes(`managed by ${NAME}`) || t.includes(`mcp__${NAME}`) }
-const isInbox = (h) => JSON.stringify(h).includes('/mcp/inbox.ts')
-const ALLOW = [`mcp__${NAME}__code`, `mcp__${NAME}-read__code`, `Bash(${NAME} *)`]
+const isInbox = (h) => /\/(core|mcp)\/inbox\.ts/.test(JSON.stringify(h)) // mcp/: earlier versions
+const ALLOW = [`Bash(${NAME} *)`]
+// Left by earlier versions, which served `orch` as MCP servers; uninstall and install drop them.
+const LEGACY_MCP = [NAME, `${NAME}-read`]
+const LEGACY_ALLOW = LEGACY_MCP.map((n) => `mcp__${n}__code`)
 
-/** Validate the whole config the way the MCP server will read it (same code, run once). */
+/** Validate the whole config the way `skel code` will read it (same code, run once). */
 function validate() {
-  const r = spawnSync('node', [...nodeFlags, '--no-warnings', '-e', `import(${JSON.stringify(src('mcp', 'orch.ts'))}).then(m => m.loadConfig()).then(() => process.exit(0), e => { console.error(e.message); process.exit(1) })`],
+  const r = spawnSync('node', [...nodeFlags, '--no-warnings', '-e', `import(${JSON.stringify(src('core', 'orch.ts'))}).then(m => m.loadConfig()).then(() => process.exit(0), e => { console.error(e.message); process.exit(1) })`],
     { env: { ...process.env, SKEL_HOME: home }, encoding: 'utf8' })
   return r.status === 0 ? null : (r.stderr || r.stdout).trim()
 }
@@ -95,10 +99,9 @@ function overrides(role) {
   const extra = [conf.prompt, existsSync(promptFile) ? readFileSync(promptFile, 'utf8') : null].filter(Boolean).join('\n\n').trim()
   return { model: conf.model, extra }
 }
-/** One agent file: the package template, renamed to our MCP tools, plus a model and instructions. */
+/** One agent file: the package template plus a model and instructions. */
 function writeAgent(dir, file, { model, extra } = {}) {
   let text = readFileSync(join(PKG, 'agents', file), 'utf8')
-    .replaceAll('mcp__orch-read__', `mcp__${NAME}-read__`).replaceAll('mcp__orch__', `mcp__${NAME}__`)
   if (model) text = /^model:.*$/m.test(text) ? text.replace(/^model:.*$/m, `model: ${model}`) : text.replace(/^---\n([\s\S]*?)\n---/, `---\n$1\nmodel: ${model}\n---`)
   if (extra) text += `\n## Project instructions (from the user's skel config)\n\n${extra}\n`
   text += `\n${MARK}\n`
@@ -129,11 +132,13 @@ function install() {
   console.log(`${NAME}: ${isLocal ? 'local install into ./.claude' : 'global install, once for this machine, into ~/.claude'} (runtime ${R})`)
   for (const [c, why] of [['claude', 'Claude Code CLI'], ['docker', 'sandbox for Code Mode'], ['git', 'git'], ['coder', 'Coder CLI (only for the Coder backend)']])
     if (!have(c)) console.warn(`  missing: ${c} (${why})`)
-  step(`MCP server code -> ${R}/mcp, then npm install there`, () => {
-    cpSync(join(PKG, 'mcp'), join(R, 'mcp'), { recursive: true, filter: (p) => !p.includes('node_modules') && basename(p) !== 'server.test.ts' })
-    sh('npm', ['install', '--silent', '--no-audit', '--no-fund'], { cwd: join(R, 'mcp') })
+  dropLegacyMcp()
+  step(`orch API and sandbox -> ${R}/core (no dependencies; \`${NAME} code\` runs it)`, () => {
+    rmSync(join(R, 'mcp'), { recursive: true, force: true })
+    rmSync(join(R, 'core'), { recursive: true, force: true })
+    cpSync(join(PKG, 'core'), join(R, 'core'), { recursive: true, filter: (p) => !p.includes('node_modules') && !p.endsWith('.test.ts') })
   })
-  if (have('docker')) step('build the sandbox image orch-sandbox', () => sh('docker', ['build', '-q', '-t', 'orch-sandbox', join(R, 'mcp')], { stdio: 'ignore' }))
+  if (have('docker')) step('build the sandbox image orch-sandbox', () => sh('docker', ['build', '-q', '-t', 'orch-sandbox', join(R, 'core')], { stdio: 'ignore' }))
   step(`agent scripts -> ${R}/bin (their dependencies come with \`${NAME} local add\`)`, () =>
     sh('bash', [join(PKG, 'workspace', 'setup.sh')], { env: { ...process.env, SKEL_PREFIX: join(R, 'bin'), SKEL_NO_DEPS: '1' }, stdio: ['ignore', 'ignore', 'inherit'] }))
   step(`workspace/, docs/, examples/ -> ${R}`, () => {
@@ -145,19 +150,11 @@ function install() {
   })
   step(`slash commands /${NAME}:* -> ${claudeDir}/commands/${NAME}`, () => cpSync(join(PKG, 'commands', NAME), join(claudeDir, 'commands', NAME), { recursive: true }))
   sync({ project: false })
-  const server = join(R, 'mcp', 'server.ts')
-  step(`MCP servers ${NAME} and ${NAME}-read (scope ${scope}): node ${[...nodeFlags, server].join(' ')}`, () => {
-    for (const [n, extra] of [[NAME, []], [`${NAME}-read`, ['-e', 'ORCH_READONLY=1']]]) {
-      spawnSync('claude', ['mcp', 'remove', n, '-s', scope], { stdio: 'ignore' })
-      sh('claude', ['mcp', 'add', n, '-s', scope, ...extra, '--', 'node', ...nodeFlags, server])
-    }
-  })
-  const hook = ['node', ...nodeFlags, join(R, 'mcp', 'inbox.ts'), 'hook'].join(' ')
+  const hook = ['node', ...nodeFlags, join(R, 'core', 'inbox.ts'), 'hook'].join(' ')
   step(`${claudeDir}/settings.json: allow ${ALLOW.join(', ')}; inbox hook \`${hook}\``, () => {
-    const s = join(claudeDir, 'settings.json'), c = readJson(s, {})
+    const s = join(claudeDir, 'settings.json'), c = scrubLegacy(readJson(s, {}))
     const allow = (c.permissions ??= {}).allow ??= []
     for (const t of ALLOW) if (!allow.includes(t)) allow.push(t)
-    if (isLocal) { const on = (c.enabledMcpjsonServers ??= []); for (const n of [NAME, `${NAME}-read`]) if (!on.includes(n)) on.push(n) }
     c.hooks ??= {}
     c.hooks.UserPromptSubmit = (c.hooks.UserPromptSubmit ?? []).filter((h) => !isInbox(h)).concat([{ hooks: [{ type: 'command', command: hook, timeout: 30 }] }])
     writeJson(s, c)
@@ -167,17 +164,33 @@ function install() {
     : `\ndone: installed once for this machine. In a project: \`${NAME} init\`, then open Claude Code there and run /${NAME}:setup.\nProjects opened from now on need no restart; restart only Claude Code sessions that are already open.`)
 }
 
+/** Earlier versions registered MCP servers skel / skel-read; remove them if they are still there. */
+function dropLegacyMcp() {
+  if (!have('claude')) return
+  const left = LEGACY_MCP.filter((n) => spawnSync('claude', ['mcp', 'get', n], { stdio: 'ignore' }).status === 0)
+  if (left.length) step(`remove the old MCP servers ${left.join(', ')} (scope ${scope}); \`${NAME} code\` replaces them`, () => {
+    for (const n of left) spawnSync('claude', ['mcp', 'remove', n, '-s', scope], { stdio: 'ignore' })
+  })
+}
+/** A settings object without the MCP entries earlier versions added. */
+function scrubLegacy(c) {
+  if (c.permissions?.allow) c.permissions.allow = c.permissions.allow.filter((t) => !LEGACY_ALLOW.includes(t))
+  if (c.enabledMcpjsonServers) c.enabledMcpjsonServers = c.enabledMcpjsonServers.filter((n) => !LEGACY_MCP.includes(n))
+  if (c.enabledMcpjsonServers?.length === 0) delete c.enabledMcpjsonServers
+  return c
+}
+
 function uninstall() {
-  step(`remove MCP servers ${NAME}, ${NAME}-read (scope ${scope})`, () => { for (const n of [NAME, `${NAME}-read`]) spawnSync('claude', ['mcp', 'remove', n, '-s', scope], { stdio: 'ignore' }) })
+  dropLegacyMcp()
   step(`remove ${R}, the commands, the skel agents, the permissions and the hook from ${claudeDir}`, () => {
     rmSync(R, { recursive: true, force: true })
     rmSync(join(claudeDir, 'commands', NAME), { recursive: true, force: true })
     for (const a of readdirSync(join(PKG, 'agents'))) { const p = join(claudeDir, 'agents', a); if (existsSync(p) && isOurs(p)) rmSync(p) }
     const s = join(claudeDir, 'settings.json'), c = readJson(s, null)
     if (!c) return
+    scrubLegacy(c)
     if (c.hooks?.UserPromptSubmit) c.hooks.UserPromptSubmit = c.hooks.UserPromptSubmit.filter((h) => !isInbox(h))
     if (c.permissions?.allow) c.permissions.allow = c.permissions.allow.filter((t) => !ALLOW.includes(t))
-    if (c.enabledMcpjsonServers) c.enabledMcpjsonServers = c.enabledMcpjsonServers.filter((n) => n !== NAME && n !== `${NAME}-read`)
     writeJson(s, c)
   })
   console.log(`kept every project's .${NAME}/ config. The import line in their CLAUDE.md now points at nothing; drop it or run \`${NAME} install\` again.`)
@@ -218,9 +231,9 @@ function doctor() {
   const remote = Object.keys(projectsConf.repos ?? {}).filter((w) => !locals[w])
   for (const [c, fix] of [['claude', 'install Claude Code'], ['docker', 'install Docker (or OrbStack)'], ['git', 'install git'], ['gh', 'install the GitHub CLI (PRs, github tracker)']])
     check(`${c} on PATH`, have(c), fix)
-  check(`${NAME} installed (${isLocal ? 'local' : 'global'}): ${R}/mcp`, existsSync(join(R, 'mcp', 'server.ts')) && existsSync(join(R, 'mcp', 'node_modules')), `\`${NAME} install\``)
+  check(`${NAME} installed (${isLocal ? 'local' : 'global'}): ${R}/core`, existsSync(join(R, 'core', 'sandbox-run.ts')), `\`${NAME} install\``)
   check(`agent scripts in ${R}/bin`, existsSync(join(R, 'bin', 'agent-run')), `\`${NAME} install\``)
-  if (have('claude')) for (const n of [NAME, `${NAME}-read`]) check(`MCP server ${n} registered`, spawnSync('claude', ['mcp', 'get', n], { stdio: 'ignore' }).status === 0, `\`${NAME} install\``)
+  check(`\`${NAME}\` on PATH (agents run \`${NAME} code\`)`, have(NAME), `\`npm link\` in the ${NAME} clone, or \`npm i -g\` the package`)
   check(`this project has .${NAME}/ (config: ${home})`, home !== globalHome, `\`${NAME} init\` in the project folder`)
   const err = existsSync(join(home, 'projects.json')) ? validate() : `no ${join(home, 'projects.json')}`
   check('config is valid', !err, err ?? '')
@@ -281,7 +294,7 @@ function workspace() {
 
 function tracker() {
   if (args[0] !== 'key') die('tracker key')
-  if (process.platform !== 'darwin') die('on Linux, export SKEL_LINEAR_API_KEY in the environment the MCP server runs in')
+  if (process.platform !== 'darwin') die('on Linux, export SKEL_LINEAR_API_KEY in the environment Claude Code (and so `skel code`) runs in')
   console.log('Paste the Linear personal API key when asked (it is not echoed, and goes only to the Keychain).')
   sh('security', ['add-generic-password', '-U', '-s', 'skel-linear-api-key', '-a', NAME, '-w'])
 }
@@ -291,10 +304,16 @@ function describe() {
   const method = src('docs', 'method.md')
   if (!flags.has('--json')) return console.log(`${guide}\n## The method\n\nRead ${method} once per session: Skeleton Coding, the three branches (skeleton, tester, coder), the gates, and why each choice was made.`)
   const examples = Object.fromEntries(FILES.map((f) => [f, readJson(src('examples', NAME, `${f}.json`), {})]))
-  console.log(JSON.stringify({ name: NAME, home, runtime: R, method, files: examples, commands: ['install', 'uninstall', 'init', 'config', 'sync', 'doctor', 'workspace setup', 'local add', 'local remove', 'tracker key', 'describe'] }, null, 2))
+  console.log(JSON.stringify({ name: NAME, home, runtime: R, method, files: examples, commands: ['install', 'uninstall', 'init', 'config', 'sync', 'doctor', 'code', 'workspace setup', 'local add', 'local remove', 'tracker key', 'describe'] }, null, 2))
 }
 
-const commands = { install, uninstall, init, config, sync, doctor, workspace, local: localCmd, tracker, describe }
+/** Code Mode: the snippet runs in the sandbox; `orch` calls (and the credentials) stay in this process tree. */
+function code() {
+  const r = spawnSync('node', [...nodeFlags, '--no-warnings', src('core', 'sandbox-run.ts'), ...rest], { stdio: 'inherit' })
+  process.exit(r.status ?? 1)
+}
+
+const commands = { install, uninstall, init, config, sync, doctor, code, workspace, local: localCmd, tracker, describe }
 if (!commands[cmd]) {
   console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//   ')).map((l) => l.slice(5)).join('\n'))
   process.exit(cmd === 'help' ? 0 : 1)
