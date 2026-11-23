@@ -39,7 +39,9 @@ For each: one question with 2–4 options, recommendation first; apply the answe
    and tester Sonnet; critic and gate on, Sonnet; reviewer on, Opus. Ask whether to change models or
    effort, or plug in their own CLI agent (`runtime: custom`, `cmd` with `{prompt_file}`).
 6. **Policy** (`~/.claude/skel/references/policy.md`): ship `pr` or `merge`; status `on-change`,
-   `interval` or `off`; reply language and style; the agents' language.
+   `interval` or `off`; reply language and style; the agents' language; the sandbox (`auto`,
+   `docker`, `deno` or `off`; `skel doctor` shows the active one; `off` is no security boundary, so
+   recommend it only when neither Docker nor Deno can run).
 7. **Workspaces.** `skel workspace setup <ws>` for each mapped Coder workspace that lacks `agent-run`.
 8. **Repo rules (optional).** Offer to draft `SKEL.md` for a repo (conventions, commands,
    verification). It goes in through a normal task (`task.md`), not by you editing the repo.

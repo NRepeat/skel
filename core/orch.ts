@@ -28,8 +28,9 @@ declare const orch: {
    *   status: { mode: 'on-change' | 'interval' | 'off', intervalMin } — when to post agent status unasked
    *   reply: { language: 'auto' | <name>, style: 'concise' | 'detailed' } — how to answer the user
    *   agentLanguage — what agents write comments, commits, PRs and summaries in (passed to every run)
+   *   sandbox: 'auto' | 'docker' | 'deno' | 'off' — where this very code runs
    */
-  config(): Promise<{ projects: Record<string, unknown>; repos: Record<string, unknown>; preview_url?: Record<string, string>; policy: { ship: 'pr' | 'merge'; status: { mode: 'on-change' | 'interval' | 'off'; intervalMin: number }; reply: { language: string; style: 'concise' | 'detailed' }; agentLanguage: string }; [k: string]: unknown }>
+  config(): Promise<{ projects: Record<string, unknown>; repos: Record<string, unknown>; preview_url?: Record<string, string>; policy: { ship: 'pr' | 'merge'; status: { mode: 'on-change' | 'interval' | 'off'; intervalMin: number }; reply: { language: string; style: 'concise' | 'detailed' }; agentLanguage: string; sandbox: 'auto' | 'docker' | 'deno' | 'off' }; [k: string]: unknown }>
   /** Same as config(); kept for older prompts. */
   projects(): Promise<Record<string, unknown>>
   /** Read an issue through the configured tracker adapter (linear | github: owner/repo#123 | none). */
@@ -377,13 +378,16 @@ const read = (workspace: string, path: string) => ssh(workspace, ['cat', path]).
  *   projects.json  projects -> workspaces -> repos, labels, preview, repo_dirs, preview_url
  *   agents.json    role (skeleton | coder | tester) -> { runtime: claude | custom, model, effort, cmd }
  *   tracker.json   { adapter: linear | github | none, comments: false, states: {step -> tracker state} }
- *   policy.json    ship, status, reply, agentLanguage (see DEFAULT_POLICY)
+ *   policy.json    ship, status, reply, agentLanguage, sandbox (see DEFAULT_POLICY)
  */
 export const DEFAULT_POLICY = {
   ship: 'pr', // 'pr': stop at the PR | 'merge': on the user's go, merge a verified PR (prod deploys stay manual)
   status: { mode: 'on-change', intervalMin: 15 }, // 'on-change' | 'interval' | 'off'
   reply: { language: 'auto', style: 'concise' }, // language of replies to the user ('auto' = theirs); 'concise' | 'detailed'
   agentLanguage: 'English', // what coding agents write code comments, commits, PRs and summaries in
+  // Where `skel code` runs the snippet: 'auto' (docker if its image is built, else deno) | 'docker'
+  // (container + Deno) | 'deno' (Deno on the host, no permissions) | 'off' (node:vm, NOT a boundary).
+  sandbox: 'auto',
 }
 type AgentRole = 'skeleton' | 'coder' | 'tester' | 'critic' | 'gate' | 'reviewer'
 type AgentConf = { runtime: 'claude' | 'custom'; model: string; effort?: string; cmd?: string; enabled: boolean; prompt?: string }
@@ -483,6 +487,7 @@ export async function loadConfig(): Promise<any> {
   if (!['pr', 'merge'].includes(policy.ship)) throw new Error(`policy.ship must be "pr" or "merge"`)
   if (!['on-change', 'interval', 'off'].includes(policy.status.mode)) throw new Error('policy.status.mode must be on-change, interval or off')
   if (typeof policy.agentLanguage !== 'string' || !/^[A-Za-z][A-Za-z ()-]{1,30}$/.test(policy.agentLanguage)) throw new Error('policy.agentLanguage must be a language name')
+  if (!['auto', 'docker', 'deno', 'off'].includes(policy.sandbox)) throw new Error('policy.sandbox must be auto, docker, deno or off')
   const agents = {} as Record<AgentRole, AgentConf>
   for (const role of Object.keys(DEFAULT_AGENTS) as AgentRole[]) {
     const a = { ...DEFAULT_AGENTS[role], ...agentsFile[role] }

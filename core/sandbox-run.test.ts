@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { execute } from './sandbox-run.ts'
+import { denoBin, dockerReady, execute, sandboxMode } from './sandbox-run.ts'
 
 const fake = {
   async workspaces() { return [{ name: 'demo-app', status: 'running', outdated: false }] },
@@ -33,26 +33,60 @@ test('skel code: --types prints the API, a snippet on stdin runs, --read refuses
   assert.match(refused.stderr, /orch\.ship does not exist/)
 })
 
-test('code calls the injected api and reads results back', async () => {
-  const r = await execute('const [w] = await orch.workspaces(); console.log(w.name); return w.status', fake)
-  assert.equal(r.ok, true)
-  assert.equal(r.output, 'demo-app\nreturn: "running"')
-})
+// Every mode speaks the same protocol; docker is skipped where Docker or its image is missing.
+const MODES = [
+  ['docker', dockerReady() ? false : 'Docker or the orch-sandbox image is not available'],
+  ['deno', denoBin() ? false : 'Deno is not installed (npm install in core/)'],
+  ['off', false],
+] as const
 
-test('code runs in the Linux container, not on the Mac', async () => {
-  const r = await execute('console.log(Deno.build.os)', fake)
+for (const [mode, skip] of MODES) {
+  test(`${mode}: code calls the injected api and reads results back`, { skip }, async () => {
+    const r = await execute('const [w] = await orch.workspaces(); console.log(w.name); return w.status', fake, mode)
+    assert.equal(r.ok, true)
+    assert.equal(r.output, 'demo-app\nreturn: "running"')
+  })
+
+  test(`${mode}: api errors surface as exceptions in the sandbox`, { skip }, async () => {
+    const r = await execute('try { await orch.boom() } catch (e) { console.log("caught", e.message) }', fake, mode)
+    assert.equal(r.output, 'caught nope')
+  })
+
+  test(`${mode}: unknown methods are refused`, { skip }, async () => {
+    const r = await execute('await orch.constructor()', fake, mode)
+    assert.equal(r.ok, false)
+    assert.match(r.output, /does not exist/)
+  })
+}
+
+test('docker: code runs in the Linux container, not on the host', { skip: MODES[0][1] }, async () => {
+  const r = await execute('console.log(Deno.build.os)', fake, 'docker')
   assert.equal(r.output, 'linux')
 })
 
-test('api errors surface as exceptions in the sandbox', async () => {
-  const r = await execute('try { await orch.boom() } catch (e) { console.log("caught", e.message) }', fake)
-  assert.equal(r.output, 'caught nope')
+test('off: only orch and console; no process, require or import', async () => {
+  const r = await execute('console.log(typeof process, typeof require, typeof Deno, typeof orch, typeof console); return 1', fake, 'off')
+  assert.equal(r.output, 'undefined undefined undefined object object\nreturn: 1')
+  const imp = await execute('await import("node:fs")', fake, 'off')
+  assert.equal(imp.ok, false)
+  assert.match(imp.output, /dynamic import|import\(\) is not available/)
 })
 
-test('unknown methods are refused', async () => {
-  const r = await execute('await orch.constructor()', fake)
-  assert.equal(r.ok, false)
-  assert.match(r.output, /does not exist/)
+test('policy.sandbox picks the mode; auto falls back to deno', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const d = mkdtempSync(join(tmpdir(), 'skel-mode-'))
+  writeFileSync(join(d, 'projects.json'), JSON.stringify({ projects: {}, repos: {} }))
+  process.env.SKEL_HOME = d
+  try {
+    writeFileSync(join(d, 'policy.json'), JSON.stringify({ sandbox: 'off' }))
+    assert.deepEqual(await sandboxMode(), { mode: 'off', why: 'policy.sandbox is "off"' })
+    assert.equal((await execute('return typeof process', fake)).output, 'return: "undefined"')
+    writeFileSync(join(d, 'policy.json'), JSON.stringify({ sandbox: 'auto' }))
+    const auto = await sandboxMode().catch((e) => ({ mode: 'error', why: e.message }))
+    assert.equal(auto.mode, dockerReady() ? 'docker' : denoBin() ? 'deno' : 'error')
+  } finally { delete process.env.SKEL_HOME }
 })
 
 test('the read-only door refuses every method that changes something', async () => {
@@ -155,6 +189,7 @@ test('policy: defaults fill in, bad values are refused, merge needs ship=merge',
   assert.equal(c.policy.reply.style, 'concise')
   assert.equal(c.policy.status.mode, 'on-change')
   assert.equal(c.policy.agentLanguage, 'English')
+  assert.equal(c.policy.sandbox, 'auto')
   assert.equal(c.agents.skeleton.model, 'opus')
   assert.equal(c.agents.coder.model, 'sonnet')
   assert.equal(c.agents.critic.enabled, true)
@@ -169,6 +204,7 @@ test('policy: defaults fill in, bad values are refused, merge needs ship=merge',
     ['policy.json', { ship: 'deploy' }, /policy\.ship/],
     ['policy.json', { status: { mode: 'always' } }, /policy\.status/],
     ['policy.json', { agentLanguage: 'en; rm -rf' }, /policy\.agentLanguage/],
+    ['policy.json', { sandbox: 'vm' }, /policy\.sandbox/],
     ['agents.json', { coder: { runtime: 'vim' } }, /agents\.coder\.runtime/],
     ['agents.json', { coder: { effort: 'insane' } }, /agents\.coder\.effort/],
     ['agents.json', { coder: { runtime: 'custom', cmd: 'x' } }, /agents\.coder\.cmd/],
@@ -312,15 +348,17 @@ test('only a summary with verification evidence counts as verified', async () =>
   assert.equal(isVerified('## Summary\nx\n## Verification\n### Chrome\n/en/rings: no console errors\n## Left\n-'), true)
 })
 
-for (const [what, code] of [
+for (const [mode, skip] of MODES.slice(0, 2)) for (const [what, code] of [
   ['network', 'await fetch("https://example.com")'],
   ['files', 'await Deno.readTextFile("/etc/hosts")'],
+  ['node:fs', 'return (await import("node:fs")).readFileSync("/etc/hosts", "utf8")'],
   ['env', 'Deno.env.get("HOME")'],
   ['subprocess', 'await new Deno.Command("ls").output()'],
+  ['remote import', 'await import("https://deno.land/std@0.224.0/version.ts")'],
 ] as const) {
-  test(`sandbox has no ${what}`, async () => {
-    const r = await execute(code, fake)
+  test(`${mode}: sandbox has no ${what}`, { skip }, async () => {
+    const r = await execute(code, fake, mode)
     assert.equal(r.ok, false)
-    assert.match(r.output, /NotCapable|PermissionDenied|Requires .* access/)
+    assert.match(r.output, /NotCapable|PermissionDenied|Requires .* access|--no-remote/)
   })
 }

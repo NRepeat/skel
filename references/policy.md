@@ -21,6 +21,21 @@ What the user's go covers:
 - Production deploys, DNS and deleting data without a copy need the user's explicit word, whatever the
   policy says.
 
+## Sandbox
+
+Where `skel code` runs the JavaScript (`skel doctor` prints the active mode and, for auto, why):
+- `auto` (default): `docker` when Docker runs and the `orch-sandbox` image is built, else `deno`,
+  else `skel code` fails and says how to fix it.
+- `docker`: a container with no network, a read-only root, no capabilities, capped pids and memory,
+  running Deno with no permissions.
+- `deno`: the same Deno on this machine, with no `--allow-*` flag and no remote or npm imports. No
+  Docker needed; skel brings Deno as the npm package `deno`.
+- `off`: `node:vm` inside skel, with only `orch` and `console`; no `process`, `require` or `import`.
+  **Not a security boundary**: code can reach the skel process through the objects it is handed.
+  With `off` the one-door rule rests on trusting the model, so keep to `orch` as if it were enforced.
+
+Change it with `skel config set policy.sandbox <mode>`, and only on the user's word.
+
 ## Roles
 
 Skip `skel-critic` when `agents.critic.enabled` is false and `skel-gate` when `agents.gate.enabled` is

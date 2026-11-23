@@ -13,6 +13,10 @@ and config only: every pipeline step is an `orch` call inside `skel code`. The t
   examples), the commands, the agents `skel-critic`, `skel-gate` and `skel-runner`, the
   `Bash(skel *)` permission and the inbox hook into `~/.claude`. `--local` does the same into
   `./.claude`, with the paths in the markdown rendered as `.claude/skel/…`. There is no MCP server.
+  The installer asks where, the tracker and the sandbox (flags `--global|--local`,
+  `--tracker`, `--sandbox`, `--yes`); the tracker and sandbox answers go to
+  `~/.claude/skel/defaults/`, which `skel init` copies into a new project's `.skel/`.
+- `skel describe` prints `~/.claude/skel/BRIEF.md`, the system in one page; `--full` prints this guide.
 - Task state: `orch.state({ id, set? })` reads or merges `.skel/tasks/<id>/state.json`;
   `orch.recordGate(...)` appends a gate round to `.skel/tasks/<id>/gates.jsonl` and sets its round.
   `skel code --read` can read the state but not change it.
@@ -43,6 +47,7 @@ and config only: every pipeline step is an `orch` call inside `skel code`. The t
 | policy.json | status | `{ mode: on-change\|interval\|off, intervalMin }` | on-change, 15 |
 | policy.json | reply | `{ language: auto\|<name>, style: concise\|detailed }` | auto, concise |
 | policy.json | agentLanguage | language agents write code comments, commits, PRs in | English |
+| policy.json | sandbox | where `skel code` runs: `auto` (docker if its image is built, else deno) \| `docker` \| `deno` (Deno on this machine, no permissions) \| `off` (node:vm: not a security boundary) | auto |
 
 Extra instructions for a role: `agents.<role>.prompt`, or the file `.skel/prompts/<role>.md`. For
 critic and gate, `skel sync` writes the overridden agent into the project's `./.claude/agents/`;

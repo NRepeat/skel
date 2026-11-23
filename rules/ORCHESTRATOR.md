@@ -1,5 +1,7 @@
 # skel — orchestrator rules
 
+Read `~/.claude/skel/BRIEF.md` first; it is the whole system in one page.
+
 These rules make this Claude Code session the orchestrator of coding agents. The agents run in Coder
 workspaces, or on this machine for the workspaces in `projects.json` `local`. The flow of a task is
 `~/.claude/skel/workflows/task.md`; the slash commands `/skel:*` load the workflow for each step.

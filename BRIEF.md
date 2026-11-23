@@ -70,7 +70,7 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
   - `status: on-change|interval|off`;
   - `reply: {language, style}`;
   - `agentLanguage`;
-  - `sandbox: auto|docker|deno|off`.
+  - `sandbox: auto|docker|deno|off` (where `skel code` runs; `off` = node:vm, no boundary: the one-door rule is then on you).
 - Extra instructions: `agents.<role>.prompt`, `.skel/prompts/<role>.md`, and the repo's `SKEL.md` (read by the coding agents).
 
 ## Slash commands (`commands/skel/<name>.md`, each loads its workflow)
@@ -93,7 +93,7 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 - `skel local add <name> <path>`: a local repo.
 - `skel workspace setup <ws>`: a Coder workspace.
 - `skel tracker key`: the user types the Linear key into the Keychain.
-- `skel describe`: the long guide.
+- `skel describe`: this brief; `skel describe --full`: the long guide.
 
 ## Hard rules
 - Never write or copy project code, tests or specs yourself. A missing capability: say so plainly.

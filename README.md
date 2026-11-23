@@ -57,7 +57,14 @@ was made are in **[docs/method.md](docs/method.md)**.
   `orch.recordGate`. A task resumes from its state.
 - **Code Mode: `skel code`** (no MCP server; markdown and a CLI only, like GSD)
   - The model pipes JavaScript against a typed `orch` API into `skel code`; `skel code --types` prints the API.
-  - The code runs in a Docker sandbox with no network, no files and no environment.
+  - The code runs in a sandbox with no network, no files and no environment, picked by
+    `policy.sandbox`: `docker` (a container running Deno with no permissions), `deno` (the same Deno
+    on this machine, no Docker needed), `auto` (docker when its image is built, else deno; the
+    default) or `off`.
+  - `off` runs the code in `node:vm` inside skel with only `orch` and `console` visible. **vm is not a
+    security boundary**: code can reach the skel process through the objects it is handed, so with
+    `off` the one-door rule rests on trusting the model. Choose it only where neither Docker nor Deno
+    can run.
   - Coder credentials stay in the CLI process, outside the sandbox, and are never printed.
   - `skel code --read` allows only the read-only calls, for reviewers.
 - **Commands**
@@ -71,7 +78,8 @@ was made are in **[docs/method.md](docs/method.md)**.
 
 ## Requirements
 
-- Claude Code, Node ≥ 22.6, Docker (for the sandbox), git, `gh` (logged in, for PRs).
+- Claude Code, Node ≥ 22.6, git, `gh` (logged in, for PRs). Docker is optional: without it the
+  sandbox is Deno, which `skel install` brings as the npm package `deno` (no sudo).
 - Where the agents run, per repo (you can mix both):
   - **Local**, on your machine: `skel local add <name> <path to clone>`. It needs `dtach`, and installs
     it with brew or apt. Agents work in `~/agents/<id>` with your own Claude Code login.
@@ -88,18 +96,37 @@ git clone <skel repo> && cd skel && npm link
 
 # 2. once per machine
 skel install --dry-run               # see every step first
-skel install                         # into ~/.claude (--local: into ./.claude, this folder only)
+skel install                         # asks three questions, then installs
 
 # 3. per project, in its folder
 skel init                            # ./.skel/ config + one import line in ./CLAUDE.md
 claude                               # then run /skel:setup
 ```
 
+In a terminal, `skel install` asks, one line each, Enter takes the default:
+1. **Where:** this machine, `~/.claude` (default), or this project only, `./.claude`.
+2. **Tracker:** none (default), linear or github. For Linear it offers to store the API key in the
+   macOS Keychain right away (`skel tracker key`: typed, never echoed).
+3. **Sandbox:** auto (default), docker, deno or off. It shows what it found first: Docker installed
+   or running, the `orch-sandbox` image built, Deno on PATH.
+
+Flags answer them instead: `--global` / `--local`, `--tracker <none|linear|github>`,
+`--sandbox <auto|docker|deno|off>`; `--yes` (or no terminal, as in CI) takes the defaults for the
+rest. Example: `skel install --local --yes --tracker none --sandbox deno`.
+
+The tracker and sandbox answers are defaults for projects: there is no project at install time, so
+they go to `~/.claude/skel/defaults/{tracker,policy}.json`, and `skel init` copies those instead of
+the examples when it creates a project's `.skel/`. A `--local` install into a folder that already
+has `.skel/` also writes the answers given into it. Change one project later with
+`skel config set tracker.adapter …` / `skel config set policy.sandbox …`. Without an answer, a
+reinstall keeps the saved defaults.
+
 `skel install` puts everything under `~/.claude` and touches no project:
-- the runtime in `~/.claude/skel/`: the orch API and its sandbox (`core/`, no dependencies), the
+- the runtime in `~/.claude/skel/`: `BRIEF.md` (the whole system in one page for agents), the orch
+  API and its sandbox (`core/`, with the npm package `deno` installed into `core/node_modules`), the
   local agent scripts (`bin/`), `workspace/`, the rules, `workflows/`, `references/`, `templates/`,
-  the docs and the config examples;
-- the sandbox image `orch-sandbox` (when Docker is there);
+  the docs, the config examples and `defaults/`;
+- the sandbox image `orch-sandbox`, when the sandbox is auto or docker and Docker is running;
 - the commands in `~/.claude/commands/skel/` and the agents `skel-critic`, `skel-gate`, `skel-runner`
   in `~/.claude/agents/`. Every path in that markdown is written as `~/.claude/skel/…`; with `--local`
   the installer renders it as `.claude/skel/…`. Agents installed under the old names (`critic.md`,
@@ -128,7 +155,8 @@ Coder, deny the Coder CLI in `~/.claude/settings.json` (skel does not add this f
 skel-gate keeping to `skel code --read` is a written rule in its prompt plus the `--read` flag,
 not a tool restriction as the read-only MCP server was.
 
-`skel init` writes `./.skel/{projects,agents,tracker,policy}.json` and `./.skel/prompts/`, and adds
+`skel init` writes `./.skel/{projects,agents,tracker,policy}.json` (tracker and policy from the
+install's `defaults/`) and `./.skel/prompts/`, and adds
 `@~/.claude/skel/rules/ORCHESTRATOR.md` to `./CLAUDE.md`. No code goes into the project.
 `/skel:setup` then walks you through the config. `skel uninstall` removes the install and keeps every
 project's `.skel/`.
@@ -142,7 +170,7 @@ Settings live in four files in the project's `.skel/` (`skel config path`; `SKEL
 | `projects.json` | which workspace and repo each project uses, and preview links |
 | `agents.json` | per role (skeleton, coder, tester, critic, gate, reviewer): runtime (`claude` or any CLI agent via `custom`), model, effort, on/off, extra prompt |
 | `tracker.json` | `linear`, `github` or `none`, and how pipeline steps map to tracker states |
-| `policy.json` | how far "go" ships (`pr` or `merge`), when status is posted, reply language and style, the agents' language |
+| `policy.json` | how far "go" ships (`pr` or `merge`), when status is posted, reply language and style, the agents' language, the sandbox (`auto`, `docker`, `deno`, `off`) |
 
 - **Change a setting:** `skel config set <file>.<key> <value>`. It validates and refuses a bad value.
   Or say it in words with `/skel:config`, for example "coder on opus, high effort".

@@ -3,7 +3,8 @@
 // project's config, so a person or the orchestrator agent itself can set everything up. Run
 // `skel describe` for the agent-facing guide.
 //
-//   skel install   [--local] [--dry-run] [--force]    once per machine into ~/.claude (--local: ./.claude)
+//   skel install   [--global|--local] [--tracker none|linear|github] [--sandbox auto|docker|deno|off] [--yes] [--dry-run] [--force]
+//                                                    once per machine into ~/.claude (--local: ./.claude); asks on a TTY
 //   skel uninstall [--local]                          remove the install; every project's .skel stays
 //   skel init                                         in a project: ./.skel config + one import in ./CLAUDE.md
 //   skel config    list | path | get <file>.<key> | set <file>.<key> <value>
@@ -14,11 +15,12 @@
 //   skel local add <name> <repo path>                 develop a repo on THIS machine (no Coder): deps + map
 //   skel local remove <name>                          stop treating <name> as local
 //   skel tracker key                                  store the Linear API key in the macOS Keychain
-//   skel describe  [--json]                           the guide an agent reads to operate skel
+//   skel describe  [--full] [--json]                  BRIEF.md, the one-page system an agent reads; --full: the long guide
 import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 
 const NAME = 'skel' // the one place the name lives: commands /skel:*, Bash(skel *), .skel
@@ -26,18 +28,28 @@ const PKG = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const FILES = ['projects', 'agents', 'tracker', 'policy']
 const [cmd = 'help', ...rest] = process.argv.slice(2)
 const flags = new Set(rest.filter((a) => a.startsWith('--')))
-const args = rest.filter((a) => !a.startsWith('--'))
+// Flags that take a value (`--tracker linear`); their values are not positional args.
+const VALUE_FLAGS = ['--tracker', '--sandbox']
+const valueAt = new Set(VALUE_FLAGS.map((f) => rest.indexOf(f)).filter((i) => i >= 0).map((i) => i + 1))
+const opt = (f) => (rest.includes(f) ? rest[rest.indexOf(f) + 1] : undefined)
+const args = rest.filter((a, i) => !a.startsWith('--') && !valueAt.has(i))
 const dry = flags.has('--dry-run')
 
 // The install: once per machine in ~/.claude, or in ./.claude with --local. A command other than
 // install finds a local install in the current folder first, as Claude Code itself would load it.
 const localDir = resolve('.claude')
-const isLocal = flags.has('--local') || (cmd !== 'install' && existsSync(join(localDir, NAME)))
-const claudeDir = isLocal ? localDir : join(homedir(), '.claude')
-const R = join(claudeDir, NAME) // the runtime: core/, bin/, workspace/, rules/, workflows/, references/, templates/, docs/, examples/
-// How the markdown names the runtime, as Claude Code resolves it: ~/.claude/skel/ (global) or
-// .claude/skel/ (--local, relative to the project). The package's files say ~/.claude/skel/.
-const AT = isLocal ? `.claude/${NAME}/` : `~/.claude/${NAME}/`
+// R is the runtime: core/, bin/, workspace/, rules/, workflows/, references/, templates/, docs/,
+// examples/, defaults/, BRIEF.md. AT is how the markdown names it, as Claude Code resolves it:
+// ~/.claude/skel/ (global) or .claude/skel/ (--local, relative to the project); the package says ~/.claude/skel/.
+let isLocal, claudeDir, R, AT, scope
+function setScope(local) {
+  isLocal = local
+  claudeDir = local ? localDir : join(homedir(), '.claude')
+  R = join(claudeDir, NAME)
+  AT = local ? `.claude/${NAME}/` : `~/.claude/${NAME}/`
+  scope = local ? 'project' : 'user'
+}
+setScope(flags.has('--local') || (cmd !== 'install' && existsSync(join(localDir, NAME))))
 const render = (text) => text.replaceAll(`~/.claude/${NAME}/`, AT)
 /** A flat folder of markdown (and stubs) from the package, with the runtime path rendered. */
 function copyRendered(from, to) {
@@ -45,7 +57,6 @@ function copyRendered(from, to) {
   for (const f of readdirSync(from)) writeFileSync(join(to, f), render(readFileSync(join(from, f), 'utf8')))
 }
 const DOCS = ['workflows', 'references', 'templates'] // GSD's layout: steps, method knowledge, artifact templates
-const scope = isLocal ? 'project' : 'user'
 const nodeFlags = Number(process.versions.node.split('.')[0]) < 23 ? ['--experimental-strip-types'] : []
 /** A file of the runtime when installed, else the package's own copy. */
 const src = (...p) => existsSync(join(R, ...p)) ? join(R, ...p) : join(PKG, ...p)
@@ -90,7 +101,9 @@ function init() {
   if (!existsSync(join(R, 'rules', 'ORCHESTRATOR.md'))) console.warn(`  note: ${NAME} is not installed on this machine yet: run \`${NAME} install\``)
   for (const f of FILES) {
     const p = join(dir, `${f}.json`)
-    if (!existsSync(p)) step(`write ${p}`, () => { mkdirSync(dir, { recursive: true }); cpSync(src('examples', NAME, `${f}.json`), p) })
+    // The installer's answers (tracker, sandbox) live in <runtime>/defaults; the rest come from the examples.
+    const from = existsSync(join(R, 'defaults', `${f}.json`)) ? join(R, 'defaults', `${f}.json`) : src('examples', NAME, `${f}.json`)
+    if (!existsSync(p)) step(`write ${p} (from ${from})`, () => { mkdirSync(dir, { recursive: true }); cpSync(from, p) })
   }
   const prompts = join(dir, 'prompts')
   if (!existsSync(prompts)) step(`create ${prompts}/ (optional <role>.md files add instructions to a role)`, () => mkdirSync(prompts, { recursive: true }))
@@ -144,24 +157,88 @@ function sync({ project = true } = {}) {
   }
 }
 
-function install() {
-  console.log(`${NAME}: ${isLocal ? 'local install into ./.claude' : 'global install, once for this machine, into ~/.claude'} (runtime ${R})`)
-  for (const [c, why] of [['claude', 'Claude Code CLI'], ['docker', 'sandbox for Code Mode'], ['git', 'git'], ['coder', 'Coder CLI (only for the Coder backend)']])
+const TRACKERS = ['none', 'linear', 'github']
+const SANDBOXES = ['auto', 'docker', 'deno', 'off']
+
+/** One question, options on one line, recommended first; Enter takes the default; a number or the name answers. */
+async function askOne(rl, question, choices, def) {
+  const line = `${question}  ${choices.map(([v, label], i) => `${i + 1}) ${label}${v === def ? ' [default]' : ''}`).join('   ')}`
+  for (;;) {
+    const a = (await rl.question(`${line}\n> `)).trim().toLowerCase()
+    if (!a) return def
+    const hit = choices[Number(a) - 1]?.[0] ?? choices.find(([v]) => v === a)?.[0]
+    if (hit) return hit
+  }
+}
+
+/** The installer's questions: asked on a TTY unless a flag answers them or --yes is given. */
+async function answers() {
+  const pick = (f, allowed) => { const v = opt(f); if (v !== undefined && !allowed.includes(v)) die(`${f} must be ${allowed.join('|')}`); return v }
+  const tracker = pick('--tracker', TRACKERS), sandbox = pick('--sandbox', SANDBOXES)
+  if (flags.has('--global') && flags.has('--local')) die('--global or --local, not both')
+  const rl = process.stdin.isTTY && !flags.has('--yes') ? createInterface({ input: process.stdin, output: process.stdout }) : null
+  const ask = (...q) => askOne(rl, ...q)
+  try {
+    if (rl && !flags.has('--global') && !flags.has('--local'))
+      setScope(await ask('1. Install where?', [['global', 'this machine, ~/.claude (all projects)'], ['local', 'this project only, ./.claude']], 'global') === 'local')
+    // With no answer, keep what an earlier install saved, else the built-in default.
+    const saved = (f, k, fallback) => readJson(join(R, 'defaults', `${f}.json`), {})[k] ?? fallback
+    const a = { tracker, sandbox, explicit: { tracker: !!tracker, sandbox: !!sandbox }, linearKey: false }
+    if (!a.tracker && rl) { a.tracker = await ask('2. Tracker?', [['none', 'none, tasks as plain text'], ['linear', 'Linear'], ['github', 'GitHub issues']], saved('tracker', 'adapter', 'none')); a.explicit.tracker = true }
+    a.tracker ??= saved('tracker', 'adapter', 'none')
+    if (a.tracker === 'linear' && rl && process.platform === 'darwin')
+      a.linearKey = await ask('   Store the Linear API key in the Keychain now (typed, never echoed)?', [['yes', 'yes'], ['later', 'later: `skel tracker key`']], 'yes') === 'yes'
+    const d = detect()
+    console.log(`   detected: docker ${!d.docker ? 'not installed' : !d.dockerUp ? 'installed, not running' : d.image ? 'running, image orch-sandbox built' : 'running, image not built yet'}; deno ${have('deno') ? 'on PATH' : 'not on PATH'} (skel brings its own, the npm package deno)`)
+    if (!a.sandbox && rl) { a.sandbox = await ask('3. Sandbox for `skel code`?', [['auto', 'auto: docker if ready, else deno'], ['docker', 'docker'], ['deno', 'deno, no Docker needed'], ['off', 'off: no sandbox, trust the model']], saved('policy', 'sandbox', 'auto')); a.explicit.sandbox = true }
+    a.sandbox ??= saved('policy', 'sandbox', 'auto')
+    return { ...a, ...d }
+  } finally { rl?.close() }
+}
+function detect() {
+  const docker = have('docker')
+  const dockerUp = docker && spawnSync('docker', ['info'], { stdio: 'ignore', timeout: 20_000 }).status === 0
+  const image = dockerUp && spawnSync('docker', ['image', 'inspect', 'orch-sandbox'], { stdio: 'ignore' }).status === 0
+  return { docker, dockerUp, image }
+}
+
+async function install() {
+  const a = await answers()
+  console.log(`${NAME}: ${isLocal ? 'local install into ./.claude' : 'global install, once for this machine, into ~/.claude'} (runtime ${R}); tracker ${a.tracker}, sandbox ${a.sandbox}`)
+  for (const [c, why] of [['claude', 'Claude Code CLI'], ['git', 'git'], ['coder', 'Coder CLI (only for the Coder backend)']])
     if (!have(c)) console.warn(`  missing: ${c} (${why})`)
+  if (a.sandbox === 'docker' && !a.dockerUp) console.warn('  note: sandbox docker, but Docker is not running: `skel code` fails until it runs and `skel install` builds the image')
+  if (a.sandbox === 'off') console.warn('  note: sandbox off runs snippets in node:vm inside skel itself; that is not a security boundary')
   dropLegacyMcp()
-  step(`orch API and sandbox -> ${R}/core (no dependencies; \`${NAME} code\` runs it)`, () => {
+  step(`orch API and sandbox -> ${R}/core (\`${NAME} code\` runs it)`, () => {
     rmSync(join(R, 'mcp'), { recursive: true, force: true })
     rmSync(join(R, 'core'), { recursive: true, force: true })
     cpSync(join(PKG, 'core'), join(R, 'core'), { recursive: true, filter: (p) => !p.includes('node_modules') && !p.endsWith('.test.ts') })
   })
-  if (have('docker')) step('build the sandbox image orch-sandbox', () => sh('docker', ['build', '-q', '-t', 'orch-sandbox', join(R, 'core')], { stdio: 'ignore' }))
+  const deps = Object.keys(readJson(join(PKG, 'core', 'package.json'), {}).dependencies ?? {})
+  if (deps.length) step(`npm install in ${R}/core (${deps.join(', ')}: the Deno binary for the deno sandbox, no sudo)`, () =>
+    sh('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: join(R, 'core') }))
+  if (['auto', 'docker'].includes(a.sandbox) && a.dockerUp) step('build the sandbox image orch-sandbox', () => {
+    try { sh('docker', ['build', '-q', '-t', 'orch-sandbox', join(R, 'core')], { stdio: 'ignore' }) }
+    catch { console.warn(`  the image did not build; ${a.sandbox === 'auto' ? 'auto falls back to deno' : 'retry `skel install` once Docker works'}`) }
+  })
+  step(`defaults for new projects -> ${R}/defaults (tracker.adapter ${a.tracker}, policy.sandbox ${a.sandbox}; \`${NAME} init\` copies them)`, () => {
+    writeJson(join(R, 'defaults', 'tracker.json'), { ...readJson(join(PKG, 'examples', NAME, 'tracker.json'), {}), adapter: a.tracker })
+    writeJson(join(R, 'defaults', 'policy.json'), { ...readJson(join(PKG, 'examples', NAME, 'policy.json'), {}), sandbox: a.sandbox })
+  })
+  // A local install into a project that already has .skel/: answers given now apply to it too.
+  const projectConf = resolve(`.${NAME}`)
+  if (isLocal && existsSync(join(projectConf, 'projects.json')))
+    for (const [f, k, v, given] of [['tracker', 'adapter', a.tracker, a.explicit.tracker], ['policy', 'sandbox', a.sandbox, a.explicit.sandbox]])
+      if (given) step(`${projectConf}/${f}.json: ${k} = ${v}`, () => writeJson(join(projectConf, `${f}.json`), { ...readJson(join(projectConf, `${f}.json`), {}), [k]: v }))
   step(`agent scripts -> ${R}/bin (their dependencies come with \`${NAME} local add\`)`, () =>
     sh('bash', [join(PKG, 'workspace', 'setup.sh')], { env: { ...process.env, SKEL_PREFIX: join(R, 'bin'), SKEL_NO_DEPS: '1' }, stdio: ['ignore', 'ignore', 'inherit'] }))
   step(`workspace/, docs/, examples/ -> ${R}`, () => {
     for (const d of ['workspace', 'docs', 'examples']) { rmSync(join(R, d), { recursive: true, force: true }); cpSync(join(PKG, d), join(R, d), { recursive: true }) }
   })
-  step(`orchestrator rules, ${DOCS.join(', ')} -> ${R} (paths as ${AT})`, () => {
+  step(`BRIEF.md, orchestrator rules, ${DOCS.join(', ')} -> ${R} (paths as ${AT})`, () => {
     for (const d of ['rules', ...DOCS]) copyRendered(join(PKG, d), join(R, d))
+    writeFileSync(join(R, 'BRIEF.md'), render(readFileSync(join(PKG, 'BRIEF.md'), 'utf8')))
   })
   step(`slash commands /${NAME}:* -> ${claudeDir}/commands/${NAME} (they load ${AT}workflows/)`, () => copyRendered(join(PKG, 'commands', NAME), join(claudeDir, 'commands', NAME)))
   dropOldAgents(join(claudeDir, 'agents'))
@@ -175,6 +252,7 @@ function install() {
     c.hooks.UserPromptSubmit = (c.hooks.UserPromptSubmit ?? []).filter((h) => !isInbox(h)).concat([{ hooks: [{ type: 'command', command: hook, timeout: 30 }] }])
     writeJson(s, c)
   })
+  if (a.linearKey) step('Linear API key -> macOS Keychain (`skel tracker key`)', () => tracker())
   console.log(isLocal
     ? `\ndone, for this folder only. Next: \`${NAME} init\` here, then restart Claude Code here and run /${NAME}:setup.`
     : `\ndone: installed once for this machine. In a project: \`${NAME} init\`, then open Claude Code there and run /${NAME}:setup.\nProjects opened from now on need no restart; restart only Claude Code sessions that are already open.`)
@@ -245,7 +323,7 @@ function doctor() {
   const projectsConf = readJson(join(home, 'projects.json'), {})
   const locals = projectsConf.local ?? {}
   const remote = Object.keys(projectsConf.repos ?? {}).filter((w) => !locals[w])
-  for (const [c, fix] of [['claude', 'install Claude Code'], ['docker', 'install Docker (or OrbStack)'], ['git', 'install git'], ['gh', 'install the GitHub CLI (PRs, github tracker)']])
+  for (const [c, fix] of [['claude', 'install Claude Code'], ['git', 'install git'], ['gh', 'install the GitHub CLI (PRs, github tracker)']])
     check(`${c} on PATH`, have(c), fix)
   check(`${NAME} installed (${isLocal ? 'local' : 'global'}): ${R}/core`, existsSync(join(R, 'core', 'sandbox-run.ts')), `\`${NAME} install\``)
   check(`agent scripts in ${R}/bin`, existsSync(join(R, 'bin', 'agent-run')), `\`${NAME} install\``)
@@ -259,7 +337,15 @@ function doctor() {
     check(`local ${ws}: ${repo} is a git clone`, existsSync(join(String(repo), '.git')), `\`${NAME} local add ${ws} <path>\``)
   if (Object.keys(locals).length) check('dtach on PATH (local agent sessions)', have('dtach'), `\`${NAME} local add\` installs it (or \`brew install dtach\`)`)
   if (have('coder') && remote.length) check('coder is logged in', spawnSync('coder', ['whoami'], { stdio: 'ignore' }).status === 0, '`coder login <url>`')
-  if (have('docker')) check('sandbox image orch-sandbox', spawnSync('docker', ['image', 'inspect', 'orch-sandbox'], { stdio: 'ignore' }).status === 0, '`skel install` builds it')
+  // The mode `skel code` would use (policy.sandbox; for auto, what it found), and whether it can run.
+  const m = spawnSync('node', [...nodeFlags, '--no-warnings', src('core', 'sandbox-run.ts'), '--mode'], { env: { ...process.env, SKEL_HOME: home }, encoding: 'utf8' })
+  const mode = m.status === 0 ? JSON.parse(m.stdout) : null
+  const fixes = {
+    docker: 'start Docker and run `skel install` (builds the image), or `skel config set policy.sandbox deno`',
+    deno: '`skel install` (npm installs Deno into the runtime), or install deno, or `skel config set policy.sandbox off`',
+  }
+  check(mode ? `sandbox: ${mode.mode} (${mode.why})` : 'sandbox available', mode?.ready, mode ? fixes[mode.mode] : (m.stderr || m.stdout).trim())
+  if (mode?.mode === 'off') console.log('note sandbox off: snippets run in node:vm inside skel itself, which is not a security boundary')
   if (have('coder')) {
     // Agent sessions reach Delta only when Delta is signed in inside the workspace; otherwise no thread appears.
     for (const ws of remote) {
@@ -310,7 +396,7 @@ function workspace() {
 }
 
 function tracker() {
-  if (args[0] !== 'key') die('tracker key')
+  if (cmd === 'tracker' && args[0] !== 'key') die('tracker key')
   if (process.platform !== 'darwin') die('on Linux, export SKEL_LINEAR_API_KEY in the environment Claude Code (and so `skel code`) runs in')
   console.log('Paste the Linear personal API key when asked (it is not echoed, and goes only to the Keychain).')
   sh('security', ['add-generic-password', '-U', '-s', 'skel-linear-api-key', '-a', NAME, '-w'])
@@ -319,6 +405,7 @@ function tracker() {
 function describe() {
   const guide = readFileSync(src('docs', 'agent-guide.md'), 'utf8')
   const method = src('docs', 'method.md')
+  if (!flags.has('--json') && !flags.has('--full')) return console.log(readFileSync(src('BRIEF.md'), 'utf8').trimEnd() + `\n\nThe long guide: \`${NAME} describe --full\`.`)
   if (!flags.has('--json')) return console.log(`${guide}\n## The method\n\nThe flow of a task: ${src('workflows', 'task.md')} (each step names the workflow to load). The method in pieces: ${src('references')}/ (contracts, branches, tester, gates, models, policy). The overview and the reasons: ${method}.`)
   const examples = Object.fromEntries(FILES.map((f) => [f, readJson(src('examples', NAME, `${f}.json`), {})]))
   console.log(JSON.stringify({ name: NAME, home, runtime: R, method, files: examples, commands: ['install', 'uninstall', 'init', 'config', 'sync', 'doctor', 'code', 'workspace setup', 'local add', 'local remove', 'tracker key', 'describe'] }, null, 2))
@@ -335,4 +422,4 @@ if (!commands[cmd]) {
   console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//   ')).map((l) => l.slice(5)).join('\n'))
   process.exit(cmd === 'help' ? 0 : 1)
 }
-commands[cmd]()
+await commands[cmd]()

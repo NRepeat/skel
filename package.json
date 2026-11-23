@@ -18,6 +18,7 @@
     "workspace",
     "examples",
     "docs",
+    "BRIEF.md",
     "README.md"
   ],
   "scripts": {
