@@ -17,11 +17,12 @@
 //   skel local add <name> <repo path>                 develop a repo on THIS machine (no Coder): deps + map
 //   skel local remove <name>                          stop treating <name> as local
 //   skel tracker key                                  store the Linear API key in the macOS Keychain
+//   skel trust                                        review and trust this project's security values (your terminal only)
 //   skel describe  [--full] [--json]                  BRIEF.md, the one-page system an agent reads; --full: the long guide
 import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { createRequire } from 'node:module'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
@@ -86,17 +87,44 @@ const die = (m) => { console.error(`${NAME}: ${m}`); process.exit(1) }
 const MARK = `<!-- managed by ${NAME}: edit .${NAME}/agents.json or .${NAME}/prompts, then \`${NAME} sync\` -->`
 const isOurs = (p) => { const t = readFileSync(p, 'utf8'); return t.includes(`managed by ${NAME}`) || t.includes(`mcp__${NAME}`) }
 const isInbox = (h) => /\/(core|mcp)\/inbox\.ts/.test(JSON.stringify(h)) // mcp/: earlier versions
-const ALLOW = [`Bash(${NAME} *)`]
-// Left by earlier versions, which served `orch` as MCP servers; uninstall and install drop them.
+// Pre-approved for Claude Code: the sandboxed door and two read-only commands. Everything else (install,
+// config set, local add, trust, …) asks the user, and the security keys need the user's own terminal.
+const ALLOW = [`Bash(${NAME} code*)`, `Bash(${NAME} describe*)`, `Bash(${NAME} doctor*)`]
+const isGuard = (h) => /\/core\/guard\.mjs/.test(JSON.stringify(h))
+// Left by earlier versions, which served `orch` as MCP servers and allowed every skel command; uninstall and install drop them.
 const LEGACY_MCP = [NAME, `${NAME}-read`]
-const LEGACY_ALLOW = LEGACY_MCP.map((n) => `mcp__${n}__code`)
+const LEGACY_ALLOW = [...LEGACY_MCP.map((n) => `mcp__${n}__code`), `Bash(${NAME} *)`]
+/** A word for a shell command line: single-quoted. */
+const shq = (s) => /^[\w./:=@-]+$/.test(s) ? s : `'${String(s).replaceAll("'", `'\\''`)}'`
 
+/** Evaluate `m => <expr>` against core/orch.ts with this project's SKEL_HOME; the value comes back as JSON. */
+function orchEval(expr) {
+  const r = spawnSync('node', [...nodeFlags, '--no-warnings', '-e', `import(${JSON.stringify(src('core', 'orch.ts'))}).then(async (m) => JSON.stringify(await (${expr})(m)) ?? 'null').then((v) => { process.stdout.write(v); process.exit(0) }, e => { console.error(e.message); process.exit(1) })`],
+    { env: { ...process.env, SKEL_HOME: home }, encoding: 'utf8' })
+  if (r.status !== 0) throw new Error((r.stderr || r.stdout).trim())
+  return JSON.parse(r.stdout)
+}
 /** Validate the whole config the way `skel code` will read it (same code, run once). */
 function validate() {
-  const r = spawnSync('node', [...nodeFlags, '--no-warnings', '-e', `import(${JSON.stringify(src('core', 'orch.ts'))}).then(m => m.loadConfig()).then(() => process.exit(0), e => { console.error(e.message); process.exit(1) })`],
-    { env: { ...process.env, SKEL_HOME: home }, encoding: 'utf8' })
-  return r.status === 0 ? null : (r.stderr || r.stdout).trim()
+  try { orchEval('(m) => m.loadConfig().then(() => true)'); return null } catch (e) { return e.message }
 }
+/**
+ * Security keys (policy.sandbox, policy.ship, agents.*.runtime|cmd|env, projects.check|local|env_files)
+ * change only from a person's own terminal: never from a pipe, a script or a Claude Code session, where a
+ * prompt-injected model could turn the sandbox off and then escape it.
+ */
+const interactive = () => !!process.stdin.isTTY && !!process.stdout.isTTY && !process.env.CLAUDECODE && !process.env.CLAUDE_CODE_ENTRYPOINT
+const security = () => orchEval('async (m) => { const s = await m.securityOf(); const c = await m.loadConfig().catch(() => null); return { ...s, trusted: !!c?.trust?.trusted, ignored: c?.trust?.ignored ?? [] } }')
+/** After a change: refuse it (restore) when a security key moved outside a terminal; record the user's trust when inside one. */
+function guardSecurity(before, restore, what) {
+  const after = security()
+  if (after.hash === before.hash) return
+  if (!interactive()) { restore(); die(`refused, config unchanged: ${what} changes a security key (${SECURITY_HINT}). Only the user can, in their own terminal: \`${NAME} ${process.argv.slice(2).map(shq).join(' ')}\``) }
+  // Trust follows the user's own edit, unless other repo values were being ignored: those need `skel trust`, which shows them.
+  if (before.trusted || !before.ignored.length) orchEval('(m) => m.trustProject()')
+  else console.log(`note: this project's other security values are not trusted yet; review them with \`${NAME} trust\``)
+}
+const SECURITY_HINT = 'policy.sandbox, policy.ship, agents.*.runtime|cmd|env, projects.check|local|env_files'
 
 /** In a project: its config in ./.skel and one line in ./CLAUDE.md that imports the installed rules. No code. */
 function init() {
@@ -166,6 +194,7 @@ const SKELETONS = ['agent', 'human']
 const YESNO = ['yes', 'no']
 // codegraph (MIT, github.com/colbymchenry/codegraph): installed into the runtime, never into a project.
 const CODEGRAPH_PKG = '@colbymchenry/codegraph'
+const CODEGRAPH_VERSION = readJson(join(PKG, 'tools', 'package.json'), {}).dependencies?.[CODEGRAPH_PKG] ?? 'missing'
 
 /** One question, options on one line, recommended first; Enter takes the default; a number or the name answers. */
 async function askOne(rl, question, choices, def) {
@@ -215,6 +244,17 @@ function detect() {
   return { docker, dockerUp, image }
 }
 
+/**
+ * What of core/ the runtime gets: everything but its own node_modules (npm installs them there) and tests.
+ * Judged by the path inside core/: a global npm install puts the package itself under some node_modules/.
+ */
+function coreFilter(from) {
+  return (p) => {
+    const rel = relative(from, p).split(sep)
+    return rel[0] !== 'node_modules' && !p.endsWith('.test.ts')
+  }
+}
+
 async function install() {
   const a = await answers()
   console.log(`${NAME}: ${isLocal ? 'local install into ./.claude' : 'global install, once for this machine, into ~/.claude'} (runtime ${R}); tracker ${a.tracker}, sandbox ${a.sandbox}, skeleton ${a.skeleton}, codegraph ${a.codegraph}`)
@@ -226,7 +266,7 @@ async function install() {
   step(`orch API and sandbox -> ${R}/core (\`${NAME} code\` runs it)`, () => {
     rmSync(join(R, 'mcp'), { recursive: true, force: true })
     rmSync(join(R, 'core'), { recursive: true, force: true })
-    cpSync(join(PKG, 'core'), join(R, 'core'), { recursive: true, filter: (p) => !p.includes('node_modules') && !p.endsWith('.test.ts') })
+    cpSync(join(PKG, 'core'), join(R, 'core'), { recursive: true, filter: coreFilter(join(PKG, 'core')) })
   })
   const deps = Object.keys(readJson(join(PKG, 'core', 'package.json'), {}).dependencies ?? {})
   if (deps.length) step(`npm install in ${R}/core (${deps.join(', ')}: the Deno binary for the deno sandbox, no sudo)`, () =>
@@ -241,22 +281,34 @@ async function install() {
     const ex = readJson(join(PKG, 'examples', NAME, 'agents.json'), {})
     writeJson(join(R, 'defaults', 'agents.json'), { ...ex, skeleton: { ...ex.skeleton, mode: a.skeleton } })
   })
+  // The machine's own sandbox: what every project gets until the user trusts a project's own value.
+  const machine = join(homedir(), `.${NAME}`, 'machine.json')
+  step(`machine default policy.sandbox ${a.sandbox} -> ${machine}`, () => {
+    const m = readJson(machine, {})
+    writeJson(machine, { ...m, defaults: { ...m.defaults, policy: { ...m.defaults?.policy, sandbox: a.sandbox } } })
+  })
   // A local install into a project that already has .skel/: answers given now apply to it too.
   const projectConf = resolve(`.${NAME}`)
   if (isLocal && existsSync(join(projectConf, 'projects.json'))) {
+    const sec = security(), saved = Object.fromEntries(['policy', 'agents', 'tracker'].map((f) => [f, existsSync(join(projectConf, `${f}.json`)) ? readFileSync(join(projectConf, `${f}.json`), 'utf8') : null]))
     for (const [f, k, v, given] of [['tracker', 'adapter', a.tracker, a.explicit.tracker], ['policy', 'sandbox', a.sandbox, a.explicit.sandbox], ['policy', 'codegraph', a.codegraph === 'yes', a.explicit.codegraph]])
       if (given) step(`${projectConf}/${f}.json: ${k} = ${v}`, () => writeJson(join(projectConf, `${f}.json`), { ...readJson(join(projectConf, `${f}.json`), {}), [k]: v }))
     if (a.explicit.skeleton) step(`${projectConf}/agents.json: skeleton.mode = ${a.skeleton}`, () => {
       const cur = readJson(join(projectConf, 'agents.json'), {})
       writeJson(join(projectConf, 'agents.json'), { ...cur, skeleton: { ...cur.skeleton, mode: a.skeleton } })
     })
+    // policy.sandbox is a security key: from the user's terminal it is trusted, from anywhere else refused.
+    if (!dry) guardSecurity(sec, () => { for (const [f, t] of Object.entries(saved)) t === null ? rmSync(join(projectConf, `${f}.json`), { force: true }) : writeFileSync(join(projectConf, `${f}.json`), t) }, 'install --sandbox')
   }
   step(`agent scripts -> ${R}/bin (their dependencies come with \`${NAME} local add\`)`, () =>
     sh('bash', [join(PKG, 'workspace', 'setup.sh')], { env: { ...process.env, SKEL_PREFIX: join(R, 'bin'), SKEL_NO_DEPS: '1' }, stdio: ['ignore', 'ignore', 'inherit'] }))
   // codegraph into the runtime (no sudo, never into a project): R/bin/codegraph is on the agent scripts' PATH,
   // R/codegraph-mcp.json is the MCP server orch hands local agents. Its MIT LICENSE stays in node_modules.
-  if (a.codegraph === 'yes') step(`codegraph (${CODEGRAPH_PKG}, MIT) -> ${R}/tools; ${R}/bin/codegraph; ${R}/codegraph-mcp.json`, () => {
-    sh('npm', ['install', '--prefix', join(R, 'tools'), '--no-audit', '--no-fund', '--loglevel=error', CODEGRAPH_PKG])
+  // Pinned with its integrity: tools/package.json + package-lock.json from the package, installed with `npm ci`.
+  if (a.codegraph === 'yes') step(`codegraph (${CODEGRAPH_PKG}@${CODEGRAPH_VERSION}, MIT) -> ${R}/tools; ${R}/bin/codegraph; ${R}/codegraph-mcp.json`, () => {
+    mkdirSync(join(R, 'tools'), { recursive: true })
+    for (const f of ['package.json', 'package-lock.json']) cpSync(join(PKG, 'tools', f), join(R, 'tools', f))
+    sh('npm', ['ci', '--prefix', join(R, 'tools'), '--no-audit', '--no-fund', '--loglevel=error'])
     rmSync(join(R, 'bin', 'codegraph'), { force: true })
     symlinkSync(join(R, 'tools', 'node_modules', '.bin', 'codegraph'), join(R, 'bin', 'codegraph'))
     writeJson(join(R, 'codegraph-mcp.json'), { mcpServers: { codegraph: { type: 'stdio', command: join(R, 'bin', 'codegraph'), args: ['serve', '--mcp'] } } })
@@ -272,13 +324,18 @@ async function install() {
   step(`slash commands /${NAME}:* -> ${claudeDir}/commands/${NAME} (they load ${AT}workflows/)`, () => copyRendered(join(PKG, 'commands', NAME), join(claudeDir, 'commands', NAME)))
   dropOldAgents(join(claudeDir, 'agents'))
   sync({ project: false })
-  const hook = ['node', ...nodeFlags, join(R, 'core', 'inbox.ts'), 'hook'].join(' ')
-  step(`${claudeDir}/settings.json: allow ${ALLOW.join(', ')}; inbox hook \`${hook}\``, () => {
+  // Hook commands: each word quoted; a local install names the runtime relative to the project (hooks run
+  // there), so the committed .claude/settings.json works in every clone.
+  const at = (...p) => isLocal ? join('.claude', NAME, ...p) : join(R, ...p)
+  const hook = ['node', ...nodeFlags, at('core', 'inbox.ts'), 'hook'].map(shq).join(' ')
+  const guard = ['node', at('core', 'guard.mjs')].map(shq).join(' ')
+  step(`${claudeDir}/settings.json: allow ${ALLOW.join(', ')}; inbox hook \`${hook}\`; Bash guard for skel-gate / skel-runner \`${guard}\``, () => {
     const s = join(claudeDir, 'settings.json'), c = scrubLegacy(readJson(s, {}))
     const allow = (c.permissions ??= {}).allow ??= []
     for (const t of ALLOW) if (!allow.includes(t)) allow.push(t)
     c.hooks ??= {}
     c.hooks.UserPromptSubmit = (c.hooks.UserPromptSubmit ?? []).filter((h) => !isInbox(h)).concat([{ hooks: [{ type: 'command', command: hook, timeout: 30 }] }])
+    c.hooks.PreToolUse = (c.hooks.PreToolUse ?? []).filter((h) => !isGuard(h)).concat([{ matcher: 'Bash', hooks: [{ type: 'command', command: guard, timeout: 10 }] }])
     writeJson(s, c)
   })
   if (a.linearKey) step('Linear API key -> macOS Keychain (`skel tracker key`)', () => tracker())
@@ -303,20 +360,50 @@ function scrubLegacy(c) {
   return c
 }
 
-function uninstall() {
+async function uninstall() {
   dropLegacyMcp()
-  step(`remove ${R}, the commands, the skel agents, the permissions and the hook from ${claudeDir}`, () => {
-    rmSync(R, { recursive: true, force: true })
-    rmSync(join(claudeDir, 'commands', NAME), { recursive: true, force: true })
-    for (const a of [...readdirSync(join(PKG, 'agents')), ...OLD_AGENTS]) { const p = join(claudeDir, 'agents', a); if (existsSync(p) && isOurs(p)) rmSync(p) }
+  // Settings first: a hook or a permission that outlives its files breaks every prompt; files without them are inert.
+  step(`remove the permissions and the hooks from ${claudeDir}/settings.json`, () => {
     const s = join(claudeDir, 'settings.json'), c = readJson(s, null)
     if (!c) return
     scrubLegacy(c)
     if (c.hooks?.UserPromptSubmit) c.hooks.UserPromptSubmit = c.hooks.UserPromptSubmit.filter((h) => !isInbox(h))
+    if (c.hooks?.PreToolUse) c.hooks.PreToolUse = c.hooks.PreToolUse.filter((h) => !isGuard(h))
+    for (const k of ['UserPromptSubmit', 'PreToolUse']) if (c.hooks?.[k]?.length === 0) delete c.hooks[k]
     if (c.permissions?.allow) c.permissions.allow = c.permissions.allow.filter((t) => !ALLOW.includes(t))
     writeJson(s, c)
   })
+  // The trust entries agent-run added to ~/.claude.json for local agents (it records each one).
+  const revert = join(R, 'bin', 'agent-claude-config')
+  if (existsSync(revert)) step('revert the folder trust agent-run recorded in ~/.claude.json', () => { spawnSync(revert, ['revert'], { stdio: 'inherit' }) })
+  step(`remove ${R}, the commands and the skel agents from ${claudeDir}`, () => {
+    rmSync(R, { recursive: true, force: true })
+    rmSync(join(claudeDir, 'commands', NAME), { recursive: true, force: true })
+    for (const a of [...readdirSync(join(PKG, 'agents')), ...OLD_AGENTS]) { const p = join(claudeDir, 'agents', a); if (existsSync(p) && isOurs(p)) rmSync(p) }
+  })
   console.log(`kept every project's .${NAME}/ config. The import line in their CLAUDE.md now points at nothing; drop it or run \`${NAME} install\` again.`)
+  // What skel leaves outside the runtime: listed, and removed one by one only on the user's yes.
+  const h = homedir()
+  const left = [
+    [join(h, '.agents'), 'agent state (local backend)'], [join(h, 'agents'), 'agent worktrees (local backend)'],
+    [join(h, '.agents-review'), 'review state'], [join(h, '.agents-archive'), 'archives of cleaned agents'],
+    [join(h, `.${NAME}`, 'machine.json'), 'machine defaults and project trust'],
+  ].filter(([p]) => existsSync(p))
+  const keychain = process.platform === 'darwin' && spawnSync('security', ['find-generic-password', '-s', 'skel-linear-api-key'], { stdio: 'ignore' }).status === 0
+  const image = have('docker') && spawnSync('docker', ['image', 'inspect', 'orch-sandbox'], { stdio: 'ignore', timeout: 15_000 }).status === 0
+  if (!left.length && !keychain && !image) return
+  console.log('\nleft on this machine:')
+  for (const [p, what] of left) console.log(`  ${p}  (${what})`)
+  if (keychain) console.log('  Keychain item skel-linear-api-key  (the Linear key)')
+  if (image) console.log('  docker image orch-sandbox')
+  if (!interactive() || dry) return console.log(`remove them yourself if you no longer need them (\`${NAME} uninstall\` in a terminal asks for each)`)
+  const rl = createInterface({ input: process.stdin, output: process.stdout })
+  const yes = async (q) => /^y(es)?$/i.test((await rl.question(`${q} [y/N] `)).trim())
+  try {
+    for (const [p, what] of left) if (await yes(`remove ${p} (${what})?`)) rmSync(p, { recursive: true, force: true })
+    if (keychain && await yes('remove the Keychain item skel-linear-api-key?')) spawnSync('security', ['delete-generic-password', '-s', 'skel-linear-api-key'], { stdio: 'ignore' })
+    if (image && await yes('remove the docker image orch-sandbox?')) spawnSync('docker', ['image', 'rm', 'orch-sandbox'], { stdio: 'ignore' })
+  } finally { rl.close() }
 }
 
 // architecture.json is optional and never written by init: absent = no architecture checks.
@@ -340,11 +427,14 @@ function config() {
   let value; try { value = JSON.parse(raw) } catch { value = raw }
   if (!path.length && (typeof value !== 'object' || value === null || Array.isArray(value))) die(`set ${key} takes a whole JSON object`)
   const before = existsSync(file) ? readFileSync(file, 'utf8') : null
+  const restore = () => { before === null ? rmSync(file) : writeFileSync(file, before) }
+  const sec = file.endsWith('architecture.json') ? null : security()
   let next = value
   if (path.length) { let o = data; for (const k of path.slice(0, -1)) o = (o[k] ??= {}); o[path.at(-1)] = value; next = data }
   writeJson(file, next)
   const err = validate()
-  if (err) { before === null ? rmSync(file) : writeFileSync(file, before); die(`refused, config unchanged: ${err}`) }
+  if (err) { restore(); die(`refused, config unchanged: ${err}`) }
+  if (sec) guardSecurity(sec, restore, `set ${key}`)
   console.log(`${key} = ${JSON.stringify(value)}`)
   if (file.endsWith('agents.json')) sync()
   if (file.endsWith('architecture.json')) console.log(`the repo's spec/ARCHITECTURE.md follows the map: \`${NAME} arch render --write\` once the user confirms it`)
@@ -377,6 +467,11 @@ function doctor() {
   check(`\`${NAME}\` on PATH (agents run \`${NAME} code\`)`, have(NAME), `\`npm link\` in the ${NAME} clone, or \`npm i -g\` the package`)
   check(`this project has .${NAME}/ (config: ${home})`, home !== globalHome, `\`${NAME} init\` in the project folder`)
   const err = existsSync(join(home, 'projects.json')) ? validate() : `no ${join(home, 'projects.json')}`
+  if (!err) {
+    const s = security()
+    check(`security settings trusted on this machine${s.ignored.length ? ` (ignored until then: ${s.ignored.join(', ')})` : ''}`, s.trusted || !s.ignored.length,
+      `the user reviews them and runs \`${NAME} trust\` in their own terminal`)
+  }
   check('config is valid', !err, err ?? '')
   if (remote.length) check('coder on PATH (Coder workspaces are mapped)', have('coder'), 'install the Coder CLI and `coder login`, or make them local with `skel local add`')
   for (const [ws, repo] of Object.entries(locals))
@@ -421,8 +516,11 @@ function localCmd() {
   const file = join(home, 'projects.json')
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(ws ?? '')) die('local add <name> <repo path> | local remove <name>')
   const data = readJson(file, null) ?? die(`no ${file}: run \`${NAME} init\``)
-  if (sub === 'remove') { delete data.local?.[ws]; writeJson(file, data); return console.log(`${ws} is no longer local`) }
+  // projects.local is a security key: only from the user's own terminal (see interactive()).
+  const text = readFileSync(file, 'utf8'), sec = security(), restore = () => writeFileSync(file, text)
+  if (sub === 'remove') { delete data.local?.[ws]; writeJson(file, data); guardSecurity(sec, restore, `local remove ${ws}`); return console.log(`${ws} is no longer local`) }
   if (sub !== 'add' || !path) die('local add <name> <repo path>')
+  if (!interactive()) die(`local add changes projects.local, a security key: only the user can, in their own terminal: \`${NAME} local add ${shq(ws)} ${shq(path)}\``)
   const repo = resolve(path.replace(/^~(?=\/|$)/, homedir()))
   if (!existsSync(join(repo, '.git'))) die(`${repo} is not a git clone`)
   if (spawnSync('git', ['-C', repo, 'remote', 'get-url', 'origin'], { stdio: 'ignore' }).status !== 0) console.warn(`  note: ${repo} has no origin remote; agents can work, but shipping a PR needs one`)
@@ -433,8 +531,24 @@ function localCmd() {
     const slug = remote.match(/github\.com[:/](.+?)(\.git)?$/)?.[1]
     if (slug) (data.repos ??= {})[ws] ??= slug
     writeJson(file, data)
+    guardSecurity(sec, restore, `local add ${ws}`)
   })
   console.log(`done. Map a tracker project to it: \`${NAME} config set projects.projects.<Project> ${ws}\``)
+}
+
+/** `skel trust`: the user reviews this project's security values and trusts exactly them on this machine. */
+async function trust() {
+  if (!interactive()) die(`trust is the user's: run \`${NAME} trust\` in your own terminal (not through Claude Code or a pipe)`)
+  const s = security()
+  if (s.trusted) return console.log(`${s.home}: trusted (these values: ${JSON.stringify(s.view)})`)
+  console.log(`${s.home} sets these security values (they decide what runs on this machine):\n${JSON.stringify(s.view, null, 2)}\n` +
+    (s.ignored.length ? `Ignored until trusted: ${s.ignored.join(', ')}\n` : ''))
+  const rl = createInterface({ input: process.stdin, output: process.stdout })
+  const a = (await rl.question('Trust exactly these values for this project? [y/N] ')).trim().toLowerCase()
+  rl.close()
+  if (a !== 'y' && a !== 'yes') return console.log('not trusted; the machine defaults stay in effect')
+  orchEval('(m) => m.trustProject()')
+  console.log(`trusted, recorded in ${join(homedir(), `.${NAME}`, 'machine.json')}; a later change to them needs trust again`)
 }
 
 function workspace() {
@@ -461,7 +575,7 @@ function describe() {
   if (!flags.has('--json') && !flags.has('--full')) return console.log(readFileSync(src('BRIEF.md'), 'utf8').trimEnd() + `\n\nThe long guide: \`${NAME} describe --full\`.`)
   if (!flags.has('--json')) return console.log(`${guide}\n## The method\n\nThe flow of a task: ${src('workflows', 'task.md')} (each step names the workflow to load). The method in pieces: ${src('references')}/ (contracts, branches, tester, gates, models, policy). The overview and the reasons: ${method}.`)
   const examples = Object.fromEntries(FILES.map((f) => [f, readJson(src('examples', NAME, `${f}.json`), {})]))
-  console.log(JSON.stringify({ name: NAME, home, runtime: R, method, files: examples, commands: ['install', 'uninstall', 'init', 'config', 'arch render', 'sync', 'doctor', 'code', 'workspace setup', 'local add', 'local remove', 'tracker key', 'describe'] }, null, 2))
+  console.log(JSON.stringify({ name: NAME, home, runtime: R, method, files: examples, commands: ['install', 'uninstall', 'init', 'config', 'arch render', 'sync', 'doctor', 'code', 'workspace setup', 'local add', 'local remove', 'tracker key', 'trust', 'describe'] }, null, 2))
 }
 
 /** Code Mode: the snippet runs in the sandbox; `orch` calls (and the credentials) stay in this process tree. */
@@ -470,7 +584,7 @@ function code() {
   process.exit(r.status ?? 1)
 }
 
-const commands = { install, uninstall, init, config, sync, doctor, code, workspace, local: localCmd, tracker, describe, arch: archCmd }
+const commands = { install, uninstall, init, config, sync, doctor, code, workspace, local: localCmd, tracker, describe, arch: archCmd, trust }
 if (!commands[cmd]) {
   console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//   ')).map((l) => l.slice(5)).join('\n'))
   process.exit(cmd === 'help' ? 0 : 1)

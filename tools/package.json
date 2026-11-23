@@ -1,0 +1,8 @@
+{
+  "name": "skel-tools",
+  "private": true,
+  "description": "Tools skel installs into its runtime (<runtime>/tools): codegraph, pinned, with its integrity in package-lock.json",
+  "dependencies": {
+    "@colbymchenry/codegraph": "1.6.4"
+  }
+}

