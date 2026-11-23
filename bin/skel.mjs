@@ -12,7 +12,7 @@
 //   skel arch render [--write]                        spec/ARCHITECTURE.md from .skel/architecture.json (--write: into the repo)
 //   skel sync                                         re-render the agents; project overrides go to ./.claude/agents
 //   skel doctor                                       check tools, install, config and access
-//   skel code      [--read] [--types] [-e '<js>']     run JS (stdin) against `orch` in the sandbox; --types: the API
+//   skel code      [--read] [--types] [-e '<js>']     run JS (stdin) against `skel` in the sandbox; --types: the API
 //   skel workspace setup <workspace>                  install the agent scripts into a Coder workspace
 //   skel local add <name> <repo path>                 develop a repo on THIS machine (no Coder): deps + map
 //   skel local remove <name>                          stop treating <name> as local
@@ -65,7 +65,7 @@ const nodeFlags = Number(process.versions.node.split('.')[0]) < 23 ? ['--experim
 /** A file of the runtime when installed, else the package's own copy. */
 const src = (...p) => existsSync(join(R, ...p)) ? join(R, ...p) : join(PKG, ...p)
 
-// Where the config lives — exactly orch.ts skelHome(): SKEL_HOME, else the nearest .skel/projects.json
+// Where the config lives — exactly api.ts skelHome(): SKEL_HOME, else the nearest .skel/projects.json
 // at or above the working directory, else ~/.skel.
 const globalHome = join(homedir(), `.${NAME}`)
 function findHome() {
@@ -91,22 +91,24 @@ const isInbox = (h) => /\/(core|mcp)\/inbox\.ts/.test(JSON.stringify(h)) // mcp/
 // config set, local add, trust, …) asks the user, and the security keys need the user's own terminal.
 const ALLOW = [`Bash(${NAME} code*)`, `Bash(${NAME} describe*)`, `Bash(${NAME} doctor*)`]
 const isGuard = (h) => /\/core\/guard\.mjs/.test(JSON.stringify(h))
-// Left by earlier versions, which served `orch` as MCP servers and allowed every skel command; uninstall and install drop them.
+// Left by earlier versions, which served the API as MCP servers and allowed every skel command; uninstall and install drop them.
 const LEGACY_MCP = [NAME, `${NAME}-read`]
+const IMAGE = `${NAME}-sandbox` // the Docker sandbox image; core/sandbox-run.ts runs it
+const OLD_IMAGE = 'orch-sandbox' // its name before the rename: listed by uninstall, never removed unasked
 const LEGACY_ALLOW = [...LEGACY_MCP.map((n) => `mcp__${n}__code`), `Bash(${NAME} *)`]
 /** A word for a shell command line: single-quoted. */
 const shq = (s) => /^[\w./:=@-]+$/.test(s) ? s : `'${String(s).replaceAll("'", `'\\''`)}'`
 
-/** Evaluate `m => <expr>` against core/orch.ts with this project's SKEL_HOME; the value comes back as JSON. */
-function orchEval(expr) {
-  const r = spawnSync('node', [...nodeFlags, '--no-warnings', '-e', `import(${JSON.stringify(src('core', 'orch.ts'))}).then(async (m) => JSON.stringify(await (${expr})(m)) ?? 'null').then((v) => { process.stdout.write(v); process.exit(0) }, e => { console.error(e.message); process.exit(1) })`],
+/** Evaluate `m => <expr>` against core/api.ts with this project's SKEL_HOME; the value comes back as JSON. */
+function apiEval(expr) {
+  const r = spawnSync('node', [...nodeFlags, '--no-warnings', '-e', `import(${JSON.stringify(src('core', 'api.ts'))}).then(async (m) => JSON.stringify(await (${expr})(m)) ?? 'null').then((v) => { process.stdout.write(v); process.exit(0) }, e => { console.error(e.message); process.exit(1) })`],
     { env: { ...process.env, SKEL_HOME: home }, encoding: 'utf8' })
   if (r.status !== 0) throw new Error((r.stderr || r.stdout).trim())
   return JSON.parse(r.stdout)
 }
 /** Validate the whole config the way `skel code` will read it (same code, run once). */
 function validate() {
-  try { orchEval('(m) => m.loadConfig().then(() => true)'); return null } catch (e) { return e.message }
+  try { apiEval('(m) => m.loadConfig().then(() => true)'); return null } catch (e) { return e.message }
 }
 /**
  * Security keys (policy.sandbox, policy.ship, agents.*.runtime|cmd|env, projects.check|local|env_files)
@@ -114,14 +116,14 @@ function validate() {
  * prompt-injected model could turn the sandbox off and then escape it.
  */
 const interactive = () => !!process.stdin.isTTY && !!process.stdout.isTTY && !process.env.CLAUDECODE && !process.env.CLAUDE_CODE_ENTRYPOINT
-const security = () => orchEval('async (m) => { const s = await m.securityOf(); const c = await m.loadConfig().catch(() => null); return { ...s, trusted: !!c?.trust?.trusted, ignored: c?.trust?.ignored ?? [] } }')
+const security = () => apiEval('async (m) => { const s = await m.securityOf(); const c = await m.loadConfig().catch(() => null); return { ...s, trusted: !!c?.trust?.trusted, ignored: c?.trust?.ignored ?? [] } }')
 /** After a change: refuse it (restore) when a security key moved outside a terminal; record the user's trust when inside one. */
 function guardSecurity(before, restore, what) {
   const after = security()
   if (after.hash === before.hash) return
   if (!interactive()) { restore(); die(`refused, config unchanged: ${what} changes a security key (${SECURITY_HINT}). Only the user can, in their own terminal: \`${NAME} ${process.argv.slice(2).map(shq).join(' ')}\``) }
   // Trust follows the user's own edit, unless other repo values were being ignored: those need `skel trust`, which shows them.
-  if (before.trusted || !before.ignored.length) orchEval('(m) => m.trustProject()')
+  if (before.trusted || !before.ignored.length) apiEval('(m) => m.trustProject()')
   else console.log(`note: this project's other security values are not trusted yet; review them with \`${NAME} trust\``)
 }
 const SECURITY_HINT = 'policy.sandbox, policy.ship, agents.*.runtime|cmd|env, projects.check|local|env_files'
@@ -225,7 +227,7 @@ async function answers() {
     if (a.tracker === 'linear' && rl && process.platform === 'darwin')
       a.linearKey = await ask('   Store the Linear API key in the Keychain now (typed, never echoed)?', [['yes', 'yes'], ['later', 'later: `skel tracker key`']], 'yes') === 'yes'
     const d = detect()
-    console.log(`   detected: docker ${!d.docker ? 'not installed' : !d.dockerUp ? 'installed, not running' : d.image ? 'running, image orch-sandbox built' : 'running, image not built yet'}; deno ${have('deno') ? 'on PATH' : 'not on PATH'} (skel brings its own, the npm package deno)`)
+    console.log(`   detected: docker ${!d.docker ? 'not installed' : !d.dockerUp ? 'installed, not running' : d.image ? `running, image ${IMAGE} built` : 'running, image not built yet'}; deno ${have('deno') ? 'on PATH' : 'not on PATH'} (skel brings its own, the npm package deno)`)
     if (!a.sandbox && rl) { a.sandbox = await ask('3. Sandbox for `skel code`?', [['auto', 'auto: docker if ready, else deno'], ['docker', 'docker'], ['deno', 'deno, no Docker needed'], ['off', 'off: no sandbox, trust the model']], saved('policy', 'sandbox', 'auto')); a.explicit.sandbox = true }
     a.sandbox ??= saved('policy', 'sandbox', 'auto')
     const savedSkeleton = readJson(join(R, 'defaults', 'agents.json'), {}).skeleton?.mode ?? 'agent'
@@ -240,7 +242,7 @@ async function answers() {
 function detect() {
   const docker = have('docker')
   const dockerUp = docker && spawnSync('docker', ['info'], { stdio: 'ignore', timeout: 20_000 }).status === 0
-  const image = dockerUp && spawnSync('docker', ['image', 'inspect', 'orch-sandbox'], { stdio: 'ignore' }).status === 0
+  const image = dockerUp && spawnSync('docker', ['image', 'inspect', IMAGE], { stdio: 'ignore' }).status === 0
   return { docker, dockerUp, image }
 }
 
@@ -263,7 +265,7 @@ async function install() {
   if (a.sandbox === 'docker' && !a.dockerUp) console.warn('  note: sandbox docker, but Docker is not running: `skel code` fails until it runs and `skel install` builds the image')
   if (a.sandbox === 'off') console.warn('  note: sandbox off runs snippets in node:vm inside skel itself; that is not a security boundary')
   dropLegacyMcp()
-  step(`orch API and sandbox -> ${R}/core (\`${NAME} code\` runs it)`, () => {
+  step(`${NAME} API and sandbox -> ${R}/core (\`${NAME} code\` runs it)`, () => {
     rmSync(join(R, 'mcp'), { recursive: true, force: true })
     rmSync(join(R, 'core'), { recursive: true, force: true })
     cpSync(join(PKG, 'core'), join(R, 'core'), { recursive: true, filter: coreFilter(join(PKG, 'core')) })
@@ -271,8 +273,8 @@ async function install() {
   const deps = Object.keys(readJson(join(PKG, 'core', 'package.json'), {}).dependencies ?? {})
   if (deps.length) step(`npm install in ${R}/core (${deps.join(', ')}: the Deno binary for the deno sandbox, no sudo)`, () =>
     sh('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: join(R, 'core') }))
-  if (['auto', 'docker'].includes(a.sandbox) && a.dockerUp) step('build the sandbox image orch-sandbox', () => {
-    try { sh('docker', ['build', '-q', '-t', 'orch-sandbox', join(R, 'core')], { stdio: 'ignore' }) }
+  if (['auto', 'docker'].includes(a.sandbox) && a.dockerUp) step(`build the sandbox image ${IMAGE}`, () => {
+    try { sh('docker', ['build', '-q', '-t', IMAGE, join(R, 'core')], { stdio: 'ignore' }) }
     catch { console.warn(`  the image did not build; ${a.sandbox === 'auto' ? 'auto falls back to deno' : 'retry `skel install` once Docker works'}`) }
   })
   step(`defaults for new projects -> ${R}/defaults (tracker.adapter ${a.tracker}, policy.sandbox ${a.sandbox}, policy.codegraph ${a.codegraph === 'yes'}, agents.skeleton.mode ${a.skeleton}; \`${NAME} init\` copies them)`, () => {
@@ -303,7 +305,7 @@ async function install() {
   step(`agent scripts -> ${R}/bin (their dependencies come with \`${NAME} local add\`)`, () =>
     sh('bash', [join(PKG, 'workspace', 'setup.sh')], { env: { ...process.env, SKEL_PREFIX: join(R, 'bin'), SKEL_NO_DEPS: '1' }, stdio: ['ignore', 'ignore', 'inherit'] }))
   // codegraph into the runtime (no sudo, never into a project): R/bin/codegraph is on the agent scripts' PATH,
-  // R/codegraph-mcp.json is the MCP server orch hands local agents. Its MIT LICENSE stays in node_modules.
+  // R/codegraph-mcp.json is the MCP server skel hands local agents. Its MIT LICENSE stays in node_modules.
   // Pinned with its integrity: tools/package.json + package-lock.json from the package, installed with `npm ci`.
   if (a.codegraph === 'yes') step(`codegraph (${CODEGRAPH_PKG}@${CODEGRAPH_VERSION}, MIT) -> ${R}/tools; ${R}/bin/codegraph; ${R}/codegraph-mcp.json`, () => {
     mkdirSync(join(R, 'tools'), { recursive: true })
@@ -390,19 +392,23 @@ async function uninstall() {
     [join(h, `.${NAME}`, 'machine.json'), 'machine defaults and project trust'],
   ].filter(([p]) => existsSync(p))
   const keychain = process.platform === 'darwin' && spawnSync('security', ['find-generic-password', '-s', 'skel-linear-api-key'], { stdio: 'ignore' }).status === 0
-  const image = have('docker') && spawnSync('docker', ['image', 'inspect', 'orch-sandbox'], { stdio: 'ignore', timeout: 15_000 }).status === 0
-  if (!left.length && !keychain && !image) return
+  const hasImage = (i) => have('docker') && spawnSync('docker', ['image', 'inspect', i], { stdio: 'ignore', timeout: 15_000 }).status === 0
+  const image = hasImage(IMAGE)
+  // The name earlier versions built the image under; another tool may use it too, so it is only listed.
+  const oldImage = hasImage(OLD_IMAGE)
+  if (!left.length && !keychain && !image && !oldImage) return
   console.log('\nleft on this machine:')
   for (const [p, what] of left) console.log(`  ${p}  (${what})`)
   if (keychain) console.log('  Keychain item skel-linear-api-key  (the Linear key)')
-  if (image) console.log('  docker image orch-sandbox')
+  if (image) console.log(`  docker image ${IMAGE}`)
+  if (oldImage) console.log(`  docker image ${OLD_IMAGE}  (built by earlier ${NAME} versions, or by another tool: \`docker image rm ${OLD_IMAGE}\` if unused)`)
   if (!interactive() || dry) return console.log(`remove them yourself if you no longer need them (\`${NAME} uninstall\` in a terminal asks for each)`)
   const rl = createInterface({ input: process.stdin, output: process.stdout })
   const yes = async (q) => /^y(es)?$/i.test((await rl.question(`${q} [y/N] `)).trim())
   try {
     for (const [p, what] of left) if (await yes(`remove ${p} (${what})?`)) rmSync(p, { recursive: true, force: true })
     if (keychain && await yes('remove the Keychain item skel-linear-api-key?')) spawnSync('security', ['delete-generic-password', '-s', 'skel-linear-api-key'], { stdio: 'ignore' })
-    if (image && await yes('remove the docker image orch-sandbox?')) spawnSync('docker', ['image', 'rm', 'orch-sandbox'], { stdio: 'ignore' })
+    if (image && await yes(`remove the docker image ${IMAGE}?`)) spawnSync('docker', ['image', 'rm', IMAGE], { stdio: 'ignore' })
   } finally { rl.close() }
 }
 
@@ -478,6 +484,11 @@ function doctor() {
     check(`local ${ws}: ${repo} is a git clone`, existsSync(join(String(repo), '.git')), `\`${NAME} local add ${ws} <path>\``)
   if (Object.keys(locals).length) check('dtach on PATH (local agent sessions)', have('dtach'), `\`${NAME} local add\` installs it (or \`brew install dtach\`)`)
   if (have('coder') && remote.length) check('coder is logged in', spawnSync('coder', ['whoami'], { stdio: 'ignore' }).status === 0, '`coder login <url>`')
+  // Coder credentials under the names used before the rename are never read: say so, so the user stores them again.
+  const inKeychain = (s) => process.platform === 'darwin' && spawnSync('security', ['find-generic-password', '-s', s], { stdio: 'ignore', timeout: 15_000 }).status === 0
+  const inConfig = (d) => existsSync(join(homedir(), '.config', d, 'token'))
+  if ((inKeychain('orch-coder-url') && !inKeychain(`${NAME}-coder-url`)) || (inConfig('orch') && !inConfig(NAME)))
+    console.log(`note Coder credentials found only under the old names (Keychain orch-coder-url / orch-coder-token, ~/.config/orch/): ${NAME} does not read them; store them again as Keychain ${NAME}-coder-url / ${NAME}-coder-token (or ~/.config/${NAME}/url, token), then delete the old ones`)
   // The mode `skel code` would use (policy.sandbox; for auto, what it found), and whether it can run.
   const m = spawnSync('node', [...nodeFlags, '--no-warnings', src('core', 'sandbox-run.ts'), '--mode'], { env: { ...process.env, SKEL_HOME: home }, encoding: 'utf8' })
   const mode = m.status === 0 ? JSON.parse(m.stdout) : null
@@ -547,7 +558,7 @@ async function trust() {
   const a = (await rl.question('Trust exactly these values for this project? [y/N] ')).trim().toLowerCase()
   rl.close()
   if (a !== 'y' && a !== 'yes') return console.log('not trusted; the machine defaults stay in effect')
-  orchEval('(m) => m.trustProject()')
+  apiEval('(m) => m.trustProject()')
   console.log(`trusted, recorded in ${join(homedir(), `.${NAME}`, 'machine.json')}; a later change to them needs trust again`)
 }
 
@@ -578,7 +589,7 @@ function describe() {
   console.log(JSON.stringify({ name: NAME, home, runtime: R, method, files: examples, commands: ['install', 'uninstall', 'init', 'config', 'arch render', 'sync', 'doctor', 'code', 'workspace setup', 'local add', 'local remove', 'tracker key', 'trust', 'describe'] }, null, 2))
 }
 
-/** Code Mode: the snippet runs in the sandbox; `orch` calls (and the credentials) stay in this process tree. */
+/** Code Mode: the snippet runs in the sandbox; `skel` calls (and the credentials) stay in this process tree. */
 function code() {
   const r = spawnSync('node', [...nodeFlags, '--no-warnings', src('core', 'sandbox-run.ts'), ...rest], { stdio: 'inherit' })
   process.exit(r.status ?? 1)

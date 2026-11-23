@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// skel-check: the mechanical gate, run in an agent's worktree where the code is (orch.check calls it).
+// skel-check: the mechanical gate, run in an agent's worktree where the code is (skel.check calls it).
 // A script, not an LLM, checks the skeleton and the code against the executable contracts.
 //
 //   skel-check skeleton [--dir <worktree>] [--base <ref>] [--summary <summary.md>] [--pseudo <file>|-]

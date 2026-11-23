@@ -2,7 +2,7 @@
   "name": "skel-core",
   "private": true,
   "type": "module",
-  "description": "The orch API and its Code Mode sandbox, run by `skel code`; its one dependency, deno, is the Deno binary for policy.sandbox deno",
+  "description": "The skel API and its Code Mode sandbox, run by `skel code`; its one dependency, deno, is the Deno binary for policy.sandbox deno",
   "scripts": {
     "test": "node --test"
   },

@@ -1,12 +1,12 @@
 // Code Mode (after https://blog.cloudflare.com/code-mode/), behind `skel code`. The model writes
-// JavaScript against the typed `orch` API; it runs in a sandbox chosen by policy.sandbox, and every
-// `orch.*` call is dispatched here, in the supervisor (the CLI process), which alone holds the
+// JavaScript against the typed `skel` API; it runs in a sandbox chosen by policy.sandbox, and every
+// `skel.*` call is dispatched here, in the supervisor (the CLI process), which alone holds the
 // Coder credentials. `--read` is the read-only door for reviewers: same sandbox, read methods only.
 //
 // Modes, one protocol (see sandbox.ts) and one output format:
 //   docker  a throwaway container (image built from ./Dockerfile) running Deno with no permissions
 //   deno    the same Deno with no permissions, on the host (Deno from core/node_modules, else PATH)
-//   off     node:vm in this process, globals `orch` and `console` only. NOT a security boundary:
+//   off     node:vm in this process, globals `skel` and `console` only. NOT a security boundary:
 //           code can reach this process through the objects it is handed; the one-door rule then
 //           rests on trusting the model.
 //   auto    docker when it runs and the image is built, else deno, else an error that says what to do
@@ -17,10 +17,10 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
-import { loadConfig, orch, orchRead, ORCH_READ_TYPES, ORCH_TYPES } from './orch.ts'
+import { loadConfig, skel, skelRead, SKEL_READ_TYPES, SKEL_TYPES } from './api.ts'
 
-const IMAGE = 'orch-sandbox'
-// orch.wait() may block up to 55 min; leave room for the calls around it.
+const IMAGE = 'skel-sandbox'
+// skel.wait() may block up to 55 min; leave room for the calls around it.
 const TIMEOUT_MS = 60 * 60_000
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 export type Mode = 'docker' | 'deno' | 'off'
@@ -40,8 +40,8 @@ const dockerArgs = (name: string) => [
   '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
   '--pids-limit', '64',
   // Docker-in-Docker (e.g. inside a Coder workspace) cannot apply memory/CPU cgroups (threaded cgroup v2),
-  // so there ORCH_SANDBOX_CGROUP_LIMITS=0 drops them; the V8 heap cap and the timeout still bound a run.
-  ...(process.env.ORCH_SANDBOX_CGROUP_LIMITS === '0' ? [] : ['--memory', '256m', '--cpus', '1']),
+  // so there SKEL_SANDBOX_CGROUP_LIMITS=0 drops them; the V8 heap cap and the timeout still bound a run.
+  ...(process.env.SKEL_SANDBOX_CGROUP_LIMITS === '0' ? [] : ['--memory', '256m', '--cpus', '1']),
   IMAGE, ...DENO_ARGS, 'sandbox.ts',
 ]
 
@@ -69,13 +69,13 @@ export async function sandboxMode(): Promise<{ mode: Mode; why: string }> {
   throw new Error(`no sandbox: Docker with the ${IMAGE} image (\`skel install\` builds it) and Deno (\`skel install\` brings it) are both missing; or \`skel config set policy.sandbox off\` to run without one`)
 }
 
-/** One run's bookkeeping for every mode: log lines, orch dispatch, the final output. */
+/** One run's bookkeeping for every mode: log lines, skel dispatch, the final output. */
 function supervisor(api: Record<string, any>) {
   const logs: string[] = []
   return {
     logs,
     async call(method: string, args: unknown[]) {
-      if (!Object.hasOwn(api, method)) throw new Error(`orch.${method} does not exist`)
+      if (!Object.hasOwn(api, method)) throw new Error(`skel.${method} does not exist`)
       return api[method](...args)
     },
     output: (tail?: string) => [...logs, tail].filter(Boolean).join('\n'),
@@ -122,10 +122,10 @@ function runChild(cmd: string, args: string[], code: string, api: Record<string,
 }
 
 /**
- * off: node:vm. Nothing of this realm is handed in: `orch`, `console` and the promise plumbing are built
+ * off: node:vm. Nothing of this realm is handed in: `skel`, `console` and the promise plumbing are built
  * inside the context by vm-compiled code, and they reach the host only through one strict-mode bridge
  * function kept in a closure. Only strings cross it (JSON both ways), so no host object, function or
- * prototype is reachable from the snippet (`orch.x.constructor` is the context's own Function).
+ * prototype is reachable from the snippet (`skel.x.constructor` is the context's own Function).
  * Still not a security boundary (same process, shared CPU/memory, V8 bugs): prefer deno or docker.
  */
 // ponytail: the timeout only bounds awaits; a synchronous endless loop hangs `skel code` (Ctrl-C). Use deno/docker if that matters.
@@ -135,7 +135,7 @@ const OFF_PRELUDE = `'use strict';
     bridge('call', method, JSON.stringify(args), (ok, text) => ok ? resolve(text === undefined ? undefined : JSON.parse(text)) : reject(new Error(text)))
   })
   const fns = Object.create(null)
-  const orch = new Proxy(Object.freeze(Object.create(null)), {
+  const skel = new Proxy(Object.freeze(Object.create(null)), {
     get: (_, m) => typeof m === 'string' ? (fns[m] ??= Object.freeze((...a) => call(m, a))) : undefined,
     set: () => false, defineProperty: () => false, setPrototypeOf: () => false,
   })
@@ -144,8 +144,8 @@ const OFF_PRELUDE = `'use strict';
   const console = Object.freeze({ log, info: log, warn: log, error: log })
   const AsyncFunction = (async function () {}).constructor
   return (code) => {
-    const body = new AsyncFunction('orch', 'console', code)
-    return async () => { const v = await body(orch, console); return v === undefined ? undefined : JSON.stringify(v) }
+    const body = new AsyncFunction('skel', 'console', code)
+    return async () => { const v = await body(skel, console); return v === undefined ? undefined : JSON.stringify(v) }
   }
 }`
 async function runInProcess(code: string, api: Record<string, any>): Promise<Result> {
@@ -175,7 +175,7 @@ async function runInProcess(code: string, api: Record<string, any>): Promise<Res
   } finally { clearTimeout(timer) }
 }
 
-export async function execute(code: string, api: Record<string, any> = orch, mode?: Mode): Promise<Result> {
+export async function execute(code: string, api: Record<string, any> = skel, mode?: Mode): Promise<Result> {
   if (!mode) {
     try { mode = (await sandboxMode()).mode } catch (error) { return { ok: false, output: `error: ${message(error)}` } }
   }
@@ -185,19 +185,19 @@ export async function execute(code: string, api: Record<string, any> = orch, mod
     if (!deno) return { ok: false, output: 'error: policy.sandbox is "deno" but Deno is missing: `npm install` in the runtime core/ (`skel install` does it), or install deno' }
     return runChild(deno, [...DENO_ARGS, join(HERE, 'sandbox.ts')], code, api)
   }
-  const name = `orch-sandbox-${randomUUID()}`
+  const name = `${IMAGE}-${randomUUID()}`
   // Killing the docker CLI does not stop the container; kill it by name.
   return runChild('docker', dockerArgs(name), code, api, () => spawn('docker', ['kill', name], { stdio: 'ignore' }).on('error', () => {}))
 }
 
 const HELP = `Write the BODY of an async function on stdin (or -e '<js>'): \`await\` the API, \`console.log\` what you
 want to read back, or \`return\` a value. It runs in a sandbox without network, files or environment; the
-\`orch\` object is its only access. Chain several calls in one snippet and print only what matters.`
+\`skel\` object is its only access. Chain several calls in one snippet and print only what matters.`
 
 /** `skel code [--read] [--types] [--mode] [-e <js>]`: the body comes from stdin unless -e gives it; --mode: the sandbox it would use (for `skel doctor`). */
 async function main(argv: string[]) {
   const read = argv.includes('--read')
-  if (argv.includes('--types')) return console.log(`${HELP}\n${read ? ORCH_READ_TYPES : ORCH_TYPES}`)
+  if (argv.includes('--types')) return console.log(`${HELP}\n${read ? SKEL_READ_TYPES : SKEL_TYPES}`)
   if (argv.includes('--mode')) {
     try {
       const m = await sandboxMode()
@@ -215,7 +215,7 @@ async function main(argv: string[]) {
     code = text
   }
   if (!code.trim()) { console.error('skel code: the snippet is empty'); return 2 }
-  const { ok, output } = await execute(code, read ? orchRead : orch)
+  const { ok, output } = await execute(code, read ? skelRead : skel)
   ;(ok ? console.log : console.error)(output || '(no output)')
   return ok ? 0 : 1
 }

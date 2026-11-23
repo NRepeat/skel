@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the agent scripts that orch calls (agent-run / ship / clean / review / feedback / gc / status
+# Installs the agent scripts that skel calls (agent-run / ship / clean / review / feedback / gc / status
 # / ls / attach / claude-config, and skel-check with its skel-lib/) and their dependencies.
 #   Coder workspace (Debian/Ubuntu): `skel workspace setup <workspace>` runs this with the default prefix.
 #   This machine (local backend):    `skel install` runs it with SKEL_PREFIX=~/.claude/skel/bin and
@@ -30,7 +30,7 @@ for s in agent-run agent-ship agent-clean agent-review agent-feedback agent-gc a
 done
 # The one writer of ~/.claude.json (folder trust, under Claude Code's lock; recorded for uninstall).
 $sudo install -m 755 "$here/agent-claude-config.py" "$prefix/agent-claude-config"
-# skel-check: the mechanical gate (orch.check runs it in the worktree); its contract helpers sit beside it.
+# skel-check: the mechanical gate (skel.check runs it in the worktree); its contract helpers sit beside it.
 # Kept as .cjs behind a wrapper: an extensionless script under a "type": "module" package.json (a local
 # install inside an ESM project) would be loaded as ESM and fail on require.
 $sudo install -m 644 "$here/skel-check.cjs" "$prefix/skel-check.cjs"
@@ -41,7 +41,7 @@ EOF
 $sudo chmod 755 "$prefix/skel-check"
 $sudo mkdir -p "$prefix/skel-lib"
 $sudo install -m 644 "$here"/skel-lib/* "$prefix/skel-lib/"
-# The design references the skeleton agent reads (orch points a Coder agent at $prefix/skel-lib/<name>.md).
+# The design references the skeleton agent reads (skel points a Coder agent at $prefix/skel-lib/<name>.md).
 for r in functions patterns architecture; do
   if [[ -f $here/../references/$r.md ]]; then $sudo install -m 644 "$here/../references/$r.md" "$prefix/skel-lib/$r.md"; fi
 done

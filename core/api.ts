@@ -1,4 +1,4 @@
-// The supervisor side of `orch`: the only code that touches Coder. The sandbox sees just the
+// The supervisor side of `skel`:the only code that touches Coder. The sandbox sees just the
 // methods below; the Coder URL and token stay in this process.
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -14,11 +14,11 @@ import { checkId, trackers } from './tracker.ts'
 const run = promisify(execFile)
 
 /** Shown to the model verbatim: the whole API it can program against. */
-export const ORCH_TYPES = `
+export const SKEL_TYPES = `
 type Workspace = { name: string; status: string; outdated: boolean }
 type Agent = { id: string; status: string; session: boolean; started: string }
 
-declare const orch: {
+declare const skel: {
   /** Coder workspaces (one per client repo) and their state. */
   workspaces(): Promise<Workspace[]>
   /**
@@ -221,15 +221,15 @@ function name(kind: string, value: unknown): string {
 }
 
 /**
- * Coder credentials, first found wins: the macOS Keychain (orch-coder-url / orch-coder-token),
- * then files in ~/.config/orch/ (url, token — for a Linux host), else the CLI's own session.
+ * Coder credentials, first found wins: the macOS Keychain (skel-coder-url / skel-coder-token),
+ * then files in ~/.config/skel/ (url, token — for a Linux host), else the CLI's own session.
  */
 async function coderEnv(): Promise<NodeJS.ProcessEnv> {
   const keychain = (service: string) => run('security', ['find-generic-password', '-s', service, '-w']).then((r) => r.stdout.trim())
-  const file = (name: string) => readFile(join(homedir(), '.config/orch', name), 'utf8').then((s) => s.trim())
+  const file = (name: string) => readFile(join(homedir(), '.config/skel', name), 'utf8').then((s) => s.trim())
   for (const source of [keychain, file]) {
     try {
-      const [url, token] = await Promise.all([source(source === keychain ? 'orch-coder-url' : 'url'), source(source === keychain ? 'orch-coder-token' : 'token')])
+      const [url, token] = await Promise.all([source(source === keychain ? 'skel-coder-url' : 'url'), source(source === keychain ? 'skel-coder-token' : 'token')])
       if (url && token) return { ...process.env, CODER_URL: url, CODER_SESSION_TOKEN: token }
     } catch { /* try the next source */ }
   }
@@ -547,7 +547,7 @@ export const DEFAULT_POLICY = {
   // Where `skel code` runs the snippet: 'auto' (docker if its image is built, else deno) | 'docker'
   // (container + Deno) | 'deno' (Deno on the host, no permissions) | 'off' (node:vm, NOT a boundary).
   sandbox: 'auto',
-  // orch.check failures per component before it goes to the user instead of another rework (ai-functions max_attempts).
+  // skel.check failures per component before it goes to the user instead of another rework (ai-functions max_attempts).
   checkAttempts: 3,
   // skel-check rule severities over the defaults (F-split, F-primitive, F-name, F-iface1, F-dup, P-variants warn; the rest error).
   checks: {} as Record<string, 'error' | 'warn' | 'off'>,
@@ -963,7 +963,7 @@ export function checkNotes(stage: string, failures: CheckFailure[]): string | nu
 }
 
 /**
- * orch.check: skel-check in the agent's worktree (where the code is), over the same backend as every other
+ * skel.check: skel-check in the agent's worktree (where the code is), over the same backend as every other
  * call. record: count failed attempts per component in the task state (the read-only door passes false).
  */
 async function runCheck({ workspace, id, stage }: any = {}, record: boolean) {
@@ -996,7 +996,7 @@ async function runCheck({ workspace, id, stage }: any = {}, record: boolean) {
   if (commands.mutation) args.push('--mutation', commands.mutation)
   let pseudo: string | null = null
   if (stage === 'skeleton' && (await skeletonMode(cfg, id)) === 'human') {
-    pseudo = await orch.pseudo({ id }) as string | null
+    pseudo = await skel.pseudo({ id }) as string | null
     if (!pseudo) throw new Error(`human mode: no description saved for ${id} (pseudo())`)
     args.push('--pseudo', '-')
   }
@@ -1025,7 +1025,7 @@ export function parseCheckResult(out: string, nonce: string) {
 }
 
 /**
- * orch.arch: the architecture report over a whole repo (skel-check arch, where the code is), and the trend
+ * skel.arch: the architecture report over a whole repo (skel-check arch, where the code is), and the trend
  * against the last one, kept per workspace in <SKEL_HOME>/arch/last.json. save: false in the read door.
  */
 async function runArch({ workspace, repo }: any = {}, save: boolean) {
@@ -1046,7 +1046,7 @@ async function runArch({ workspace, repo }: any = {}, save: boolean) {
 const skeletonIfAny = (workspace: string, id: string) =>
   skeletonCommit(workspace, id).catch((e) => { if (/no skeleton agent/.test(e.message)) return null; throw e })
 
-export const orch: Record<string, (input?: any) => Promise<unknown>> = {
+export const skel: Record<string, (input?: any) => Promise<unknown>> = {
   async workspaces() {
     const locals = Object.keys((await loadConfig().catch(() => ({} as any))).local ?? {})
       .map((n) => ({ name: n, status: 'running', outdated: false, backend: 'local' }))
@@ -1186,14 +1186,14 @@ If the repository has SKEL.md at its root, read it before you start and follow i
   // Human mode: the user's description travels with the task and the agent only formalizes it.
   async skeleton(input) {
     const id = name('id', input?.id)
-    if (input.pseudo !== undefined) await orch.pseudo({ id, text: input.pseudo })
+    if (input.pseudo !== undefined) await skel.pseudo({ id, text: input.pseudo })
     const cfg = await configOrDefaults()
     const human = (await skeletonMode(cfg, id)) === 'human'
-    const pseudo = human ? await orch.pseudo({ id }) as string | null : null
+    const pseudo = human ? await skel.pseudo({ id }) as string | null : null
     if (human && !pseudo) throw new Error(`human mode: no description from the user yet; save it word for word with pseudo({ id: '${id}', text }) or pass pseudo`)
     const { pseudo: _drop, ...rest } = input
     const refs = (await localRepo(name('workspace', input.workspace))) ? REFS : CODER_REFS
-    return orch.run({ ...rest, role: 'skeleton', id: `${id}-skeleton`, rule: (i: string) => skeletonRule(i, pseudo, cfg.policy.agentLanguage, refs) })
+    return skel.run({ ...rest, role: 'skeleton', id: `${id}-skeleton`, rule: (i: string) => skeletonRule(i, pseudo, cfg.policy.agentLanguage, refs) })
   },
 
   async pseudo({ id, text } = {}) {
@@ -1223,7 +1223,7 @@ If the repository has SKEL.md at its root, read it before you start and follow i
     if (stage !== 'skeleton') return (await writeState(id, { approvals: { [stage]: { at, by } } })).approvals
     const sha = await skeletonCommit(name('workspace', workspace), id)
     const s = await readState(id)
-    if (!(s.checks?.skeleton?.passed && s.checks.skeleton.sha === sha)) throw new Error(`${id}: orch.check stage 'skeleton' has not passed on the skeleton's current commit ${short(sha)}; check first, then ask the user`)
+    if (!(s.checks?.skeleton?.passed && s.checks.skeleton.sha === sha)) throw new Error(`${id}: skel.check stage 'skeleton' has not passed on the skeleton's current commit ${short(sha)}; check first, then ask the user`)
     return (await writeState(id, { approvals: { skeleton: { at, by, sha } } })).approvals
   },
 
@@ -1245,7 +1245,7 @@ the skeleton under it.${branches.length ? `
 Do not implement them again. Merge them into your branch in this order: ${branches.map((b) => `\`git merge --no-ff ${b}\``).join(', then ')}.
 Resolve conflicts without changing spec/. Then implement whatever the skeleton still leaves unimplemented,
 run the full test suite and the type checker, and verify the whole change.` : ''}`
-    return orch.run({ workspace, id, task: text, repo, base, model, rule: (i: string) => implementRule(i, skeleton) })
+    return skel.run({ workspace, id, task: text, repo, base, model, rule: (i: string) => implementRule(i, skeleton) })
   },
 
   // The user changed the skeleton after approval: check it, approval({ stage: 'skeleton' }) on their yes, then this.
@@ -1276,7 +1276,7 @@ ${files.map((f) => `- ${f}`).join('\n')}
 plus their tests. Do not edit any other file, and do not change spec/ (the other parts build on it): if the
 skeleton is wrong or the part cannot be done within these files, stop and explain it in summary.md.
 ${notes?.trim() ? `\nNotes from the orchestrator:\n${notes.trim()}\n` : ''}`
-    return orch.run({ workspace, id: sub, task, repo, base, model, rule: (i: string) => implementRule(i, skeletonBranch(id)) })
+    return skel.run({ workspace, id: sub, task, repo, base, model, rule: (i: string) => implementRule(i, skeletonBranch(id)) })
   },
 
   async tests({ workspace, id, task, repo, base, model }) {
@@ -1289,7 +1289,7 @@ ${notes?.trim() ? `\nNotes from the orchestrator:\n${notes.trim()}\n` : ''}`
 ## The approved skeleton
 The skeleton is approved at commit ${commit} (branch ${skeleton}). Before anything else run
 \`git reset --hard ${commit}\` in your worktree: your branch is new, and this puts the skeleton under it.` : task
-    return orch.run({ workspace, id: `${id}-tests`, task: text, repo, base, model, role: 'tester', rule: () => testsRule(id, skeleton) })
+    return skel.run({ workspace, id: `${id}-tests`, task: text, repo, base, model, role: 'tester', rule: () => testsRule(id, skeleton) })
   },
 
   async testsReady({ workspace, id }) {
@@ -1392,7 +1392,7 @@ ${verifyRule(id)}\n`,
   async feedback({ workspace, id }) {
     const review = await read(workspace, `${reviewDir(await paths(workspace, id))}/review.md`)
     if (!review) throw new Error(`no review for ${id} yet; review() and wait({ for: 'review' }) first`)
-    return orch.rework({ workspace, id, notes: `The PR reviewer requested changes. For every required item: reproduce it, fix it, add a test where it applies. Respond to optional items too.\n\n${review}` })
+    return skel.rework({ workspace, id, notes: `The PR reviewer requested changes. For every required item: reproduce it, fix it, add a test where it applies. Respond to optional items too.\n\n${review}` })
   },
 
   async rework({ workspace, id, notes }) {
@@ -1412,7 +1412,7 @@ ${verifyRule(id)}\n`,
   async inbox() {
     const scope = await inboxScope()
     if (!scope.workspaces.size) return []
-    const running = (await orch.workspaces() as any[]).filter((w) => w.status === 'running' && scope.workspaces.has(w.name)).map((w) => w.name)
+    const running = (await skel.workspaces() as any[]).filter((w) => w.status === 'running' && scope.workspaces.has(w.name)).map((w) => w.name)
     // One JSON record per question.md (the workspace's folder, and the layout before it), so a file's
     // content can never pose as another agent's block; ids are checked here, text capped at 4 KB.
     const scan = `import glob, json, os, sys
@@ -1490,7 +1490,7 @@ print(json.dumps(out))`
     if (!s.approvals?.ship) throw new Error(`${id}: no approval('ship') recorded; ship only after the user's yes`)
     if (s.approvals?.skeleton) {
       const head = (await ssh(workspace, ['git', '-C', p.wt, 'rev-parse', 'HEAD'])).trim()
-      if (!(s.checks?.code?.passed && s.checks.code.sha === head)) throw new Error(`${id}: orch.check stage 'code' has not passed on the current commit ${short(head)}`)
+      if (!(s.checks?.code?.passed && s.checks.code.sha === head)) throw new Error(`${id}: skel.check stage 'code' has not passed on the current commit ${short(head)}`)
     }
     const judged = cfg.agents?.critic?.enabled !== false || cfg.agents?.gate?.enabled !== false
     if (judged && !s.verdicts?.code?.passed) throw new Error(`${id}: the code gate has not passed (recordGate stage 'code')`)
@@ -1509,8 +1509,8 @@ const GATED_STATE = ['approvals', 'checks', 'tests', 'verdicts']
 
 /** The read-only door (`skel code --read`, for reviewers): these methods and nothing else. */
 const READ = ['workspaces', 'projects', 'config', 'link', 'open', 'issue', 'findIssues', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads'] as const
-export const orchRead: typeof orch = {
-  ...Object.fromEntries(READ.map((m) => [m, orch[m]])),
+export const skelRead: typeof skel = {
+  ...Object.fromEntries(READ.map((m) => [m, skel[m]])),
   // The issue without recording its agent id: the read door writes nothing.
   async issue({ id } = {}) {
     const cfg = await loadConfig()
@@ -1520,19 +1520,19 @@ export const orchRead: typeof orch = {
   // Read only: the state, never a change to it.
   async state(input = {}) {
     if (input.set !== undefined) throw new Error('the read-only door cannot change task state')
-    return orch.state({ id: input.id })
+    return skel.state({ id: input.id })
   },
   // The mechanical gate changes nothing in the worktree; here it does not count attempts either.
   check: (input) => runCheck(input, false),
   arch: (input) => runArch(input, false),
   async pseudo(input = {}) {
     if (input.text !== undefined) throw new Error('the read-only door cannot change the description')
-    return orch.pseudo({ id: input.id })
+    return skel.pseudo({ id: input.id })
   },
 }
 
-export const ORCH_READ_TYPES = `
-declare const orch: {
+export const SKEL_READ_TYPES = `
+declare const skel: {
   /** Coder workspaces and their state. */
   workspaces(): Promise<{ name: string; status: string; outdated: boolean }[]>
   /** Linear project -> workspace/repo mapping. */

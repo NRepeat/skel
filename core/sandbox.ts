@@ -1,5 +1,5 @@
 // Runs inside Deno with every permission denied: no network, files, env or subprocesses.
-// The only way out is the `orch` proxy, whose calls travel to the supervisor over stdout/stdin.
+// The only way out is the `skel` proxy, whose calls travel to the supervisor over stdout/stdin.
 // Protocol, one JSON object per line:
 //   supervisor -> sandbox: {type:"code", code} first, then {type:"result", id, ok, value|error}
 //   sandbox -> supervisor: {type:"call", id, method, args}, {type:"log", text}, {type:"done", ok, value?, error?}
@@ -10,7 +10,7 @@ const send = (message: unknown) => Deno.stdout.writeSync(encoder.encode(JSON.str
 const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
 let nextId = 1
 
-const orch = new Proxy({}, {
+const skel = new Proxy({}, {
   get: (_, method) => (...args: unknown[]) => new Promise((resolve, reject) => {
     const id = nextId++
     pending.set(id, { resolve, reject })
@@ -28,7 +28,7 @@ globalThis.console.error = log
 async function run(code: string) {
   try {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
-    const value = await new AsyncFunction('orch', code)(orch)
+    const value = await new AsyncFunction('skel', code)(skel)
     send({ type: 'done', ok: true, value })
   } catch (error) {
     send({ type: 'done', ok: false, error: error instanceof Error ? error.message : String(error) })

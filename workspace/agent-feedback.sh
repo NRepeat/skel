@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # agent-feedback <ID> [model]: hand the PR reviewer's notes to the coding agent's live session, by hand.
-# (orch.feedback does the same through rework(), with the verification rule.) The agent fixes, commits
+# (skel.feedback does the same through rework(), with the verification rule.) The agent fixes, commits
 # locally and rewrites summary.md; shipping is agent-ship again.
 set -euo pipefail
 issue=${1:?usage: agent-feedback ABC-123 [model]}

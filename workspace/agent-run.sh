@@ -58,7 +58,7 @@ if [[ -S $sock ]] && alive "$sock"; then
   sleep 1
 fi
 
-# Agents running at once in this workspace (orch passes policy.maxAgents). Idle sessions (summary.md
+# Agents running at once in this workspace (skel passes policy.maxAgents). Idle sessions (summary.md
 # written, waiting for review feedback) take no slot.
 max=${AGENT_MAX:-5}
 [[ $max =~ ^[0-9]+$ ]] || die "AGENT_MAX must be a number"
@@ -150,7 +150,7 @@ Stop any dev servers or background processes you started before writing the summ
 When the task is unclear or you hit a blocker, follow the "Questions and access" rule at the end of the task.
 EOF
 
-model=${AGENT_MODEL:-sonnet}    # set per role by orch from agents.json
+model=${AGENT_MODEL:-sonnet}    # set per role by skel from agents.json
 effort=${AGENT_EFFORT:-}         # low | medium | high | xhigh | max; empty = the agent's default
 runtime=${AGENT_RUNTIME:-claude} # claude | custom (AGENT_CMD with {prompt_file} {model} {effort})
 case $effort in ''|low|medium|high|xhigh|max) ;; *) die "AGENT_EFFORT: low|medium|high|xhigh|max" ;; esac  # bash 3.2 (macOS) has no empty regex branch
@@ -191,7 +191,7 @@ cd "$wt"
 echo running > "$state/status"; date -u +%Y-%m-%dT%H:%M:%SZ > "$state/started"
 mcp=(); [[ -f /etc/agent-mcp.json ]] && mcp=(--mcp-config /etc/agent-mcp.json)
 [[ -f "\${SKEL_HOME:-\$HOME/.skel}/agent-mcp.json" ]] && mcp=(--mcp-config "\${SKEL_HOME:-\$HOME/.skel}/agent-mcp.json")
-# codegraph (policy.codegraph): orch passes AGENT_MCP_CONFIG (the runtime's codegraph server, local backend) or
+# codegraph (policy.codegraph): skel passes AGENT_MCP_CONFIG (the runtime's codegraph server, local backend) or
 # AGENT_CODEGRAPH=0 (off: no index); the skel-installed binary is on PATH beside these scripts.
 [[ -n \${AGENT_MCP_CONFIG:-} && -f \${AGENT_MCP_CONFIG:-} ]] && mcp+=(--mcp-config "\$AGENT_MCP_CONFIG")
 ex="\$(git rev-parse --git-common-dir)/info/exclude"; grep -qx '.codegraph/' "\$ex" 2>/dev/null || echo '.codegraph/' >> "\$ex"

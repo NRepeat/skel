@@ -410,9 +410,9 @@ pub fn raises_percent__Invalid(code: &str) -> bool { !code.contains('-') }
   assert.deepEqual(check(r.d, ['code', '--base', 'main', '--skeleton', 'agent/R-1-skeleton', '--test', 'true']).failures, [])
 })
 
-test('orch.check runs skel-check in the agent worktree (local backend), counts attempts per component, writes rework notes', async () => {
+test('skel.check runs skel-check in the agent worktree (local backend), counts attempts per component, writes rework notes', async () => {
   const { symlinkSync, mkdirSync: mk, writeFileSync: w } = await import('node:fs')
-  const { orch, orchRead, trustProject } = await import('./orch.ts')
+  const { skel, skelRead, trustProject } = await import('./api.ts')
   const home = mkdtempSync(join(tmpdir(), 'skel-home-'))
   const r = repo({ 'package.json': '{"type":"module","scripts":{"test":"node --test"}}' })
   r.git('checkout', '-qb', 'agent/C-1-skeleton')
@@ -430,9 +430,9 @@ test('orch.check runs skel-check in the agent worktree (local backend), counts a
   Object.assign(process.env, { HOME: home, PATH: `${bin}:${process.env.PATH}`, SKEL_HOME: conf, SKEL_CHECK_OFFLINE: '1' })
   try {
     // projects.local and check are security keys: untrusted, they are ignored (F10).
-    await assert.rejects(() => orch.check({ workspace: 'fx', id: 'C-1', stage: 'skeleton' }), /not trusted on this machine: the user runs `skel trust`/)
+    await assert.rejects(() => skel.check({ workspace: 'fx', id: 'C-1', stage: 'skeleton' }), /not trusted on this machine: the user runs `skel trust`/)
     await trustProject(conf)
-    const sk = await orch.check({ workspace: 'fx', id: 'C-1', stage: 'skeleton' }) as any
+    const sk = await skel.check({ workspace: 'fx', id: 'C-1', stage: 'skeleton' }) as any
     assert.equal(sk.passed, true, JSON.stringify(sk.failures))
     assert.equal(sk.notes, null)
     // The coder leaves applyCode on the skeleton body: one component fails, twice, then it is exhausted.
@@ -441,41 +441,41 @@ test('orch.check runs skel-check in the agent worktree (local backend), counts a
     w(join(wt, 'src/discount.js'), IMPL("throw new Error('skeleton')"))
     w(join(wt, 'spec/src/discount.check.ts'), "import type * as Spec from './discount'\nimport * as Impl from '../../src/discount.js'\nexport const matches: typeof Spec = Impl\n")
     g('add', '-A'); g('commit', '-qm', 'code')
-    const first = await orch.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any
+    const first = await skel.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any
     assert.equal(first.passed, false)
     assert.deepEqual(first.attempts, { 'src/discount.js:applyCode': 1 })
     assert.deepEqual(first.exhausted, [])
     assert.match(first.notes, /Fix ONLY these components[\s\S]*src\/discount\.js:applyCode — region-unfilled/)
-    assert.equal((await orchRead.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any).attempts['src/discount.js:applyCode'], 1, 'the read door counts nothing')
-    const second = await orch.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any
+    assert.equal((await skelRead.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any).attempts['src/discount.js:applyCode'], 1, 'the read door counts nothing')
+    const second = await skel.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any
     assert.deepEqual(second.exhausted, ['src/discount.js:applyCode'])
-    assert.equal((await orch.state({ id: 'C-1' })).checks.code.failures, second.failures.length)
+    assert.equal((await skel.state({ id: 'C-1' })).checks.code.failures, second.failures.length)
     w(join(wt, 'src/discount.js'), IMPL()); g('commit', '-qam', 'fix')
-    assert.equal((await orch.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any).passed, true)
+    assert.equal((await skel.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any).passed, true)
 
     // F9: the user's yes is recorded by its own call, and the gates read it; state set cannot forge it.
-    await assert.rejects(() => orch.state({ id: 'C-1', set: { approvals: { skeleton: { sha: 'x' } } } }), /written by its own call/)
-    const run = orch.run, started: string[] = []
-    orch.run = async (i: any) => { started.push(i.id); return 'ok' }
+    await assert.rejects(() => skel.state({ id: 'C-1', set: { approvals: { skeleton: { sha: 'x' } } } }), /written by its own call/)
+    const run = skel.run, started: string[] = []
+    skel.run = async (i: any) => { started.push(i.id); return 'ok' }
     try {
-      await assert.rejects(() => orch.approve({ workspace: 'fx', id: 'C-1', task: 't' }), /no recorded approval/)
-      await orch.approval({ workspace: 'fx', id: 'C-1', stage: 'skeleton' })
-      await orch.approve({ workspace: 'fx', id: 'C-1', task: 't' })
+      await assert.rejects(() => skel.approve({ workspace: 'fx', id: 'C-1', task: 't' }), /no recorded approval/)
+      await skel.approval({ workspace: 'fx', id: 'C-1', stage: 'skeleton' })
+      await skel.approve({ workspace: 'fx', id: 'C-1', task: 't' })
       assert.deepEqual(started, ['C-1'])
       // F5: a skeleton commit after the yes: approve refuses, and both check stages report the moved ref.
       const sk = join(home, 'agents', 'C-1-skeleton')
       w(join(sk, 'spec/src/discount.d.ts'), STUB + '\n// moved\n'); execFileSync('git', ['-C', sk, 'commit', '-qam', 'after approval'])
-      await assert.rejects(() => orch.approve({ workspace: 'fx', id: 'C-1', task: 't' }), /moved after the user's yes/)
-      assert.ok((await orch.check({ workspace: 'fx', id: 'C-1', stage: 'skeleton' }) as any).failures.some((f: any) => f.rule === 'skeleton-moved'))
-      const moved = await orch.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any
+      await assert.rejects(() => skel.approve({ workspace: 'fx', id: 'C-1', task: 't' }), /moved after the user's yes/)
+      assert.ok((await skel.check({ workspace: 'fx', id: 'C-1', stage: 'skeleton' }) as any).failures.some((f: any) => f.rule === 'skeleton-moved'))
+      const moved = await skel.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any
       assert.ok(moved.failures.some((f: any) => f.rule === 'skeleton-moved'), JSON.stringify(moved.failures))
-    } finally { orch.run = run }
+    } finally { skel.run = run }
     // ship: the user's yes, then check('code') passed on this very commit, then the code gate.
     w(join(home, '.agents', 'C-1', 'summary.md'), '## Verification\n- npm test: 3 passed\n')
-    await assert.rejects(() => orch.ship({ workspace: 'fx', id: 'C-1' }), /no approval\('ship'\)/)
-    await orch.approval({ id: 'C-1', stage: 'ship' })
-    await assert.rejects(() => orch.ship({ workspace: 'fx', id: 'C-1' }), /check stage 'code' has not passed/)
-    await assert.rejects(() => orch.clean({ workspace: 'fx', id: 'C-1-tests', force: true }), /approval\(\{ id, stage: 'drop' \}\)/)
+    await assert.rejects(() => skel.ship({ workspace: 'fx', id: 'C-1' }), /no approval\('ship'\)/)
+    await skel.approval({ id: 'C-1', stage: 'ship' })
+    await assert.rejects(() => skel.ship({ workspace: 'fx', id: 'C-1' }), /check stage 'code' has not passed/)
+    await assert.rejects(() => skel.clean({ workspace: 'fx', id: 'C-1-tests', force: true }), /approval\(\{ id, stage: 'drop' \}\)/)
   } finally {
     Object.assign(process.env, saved)
     delete process.env.SKEL_HOME; delete process.env.SKEL_CHECK_OFFLINE
@@ -726,7 +726,7 @@ test('architecture in the stages: each stub declares its module (A7); the code s
 })
 
 test('config: policy.checks and architecture.json are validated; rule ids match skel-check; ARCHITECTURE.md is the render of the example map', async () => {
-  const { loadConfig, validateArchitecture, CHECK_RULES } = await import('./orch.ts')
+  const { loadConfig, validateArchitecture, CHECK_RULES } = await import('./api.ts')
   const req = createRequire(import.meta.url)
   assert.deepEqual([...CHECK_RULES].sort(), Object.keys(req(join(LIB, 'rules.cjs')).DEFAULTS).sort())
   const conf = mkdtempSync(join(tmpdir(), 'skel-conf-'))

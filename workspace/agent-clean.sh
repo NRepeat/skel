@@ -2,7 +2,7 @@
 # agent-clean <ID> [--force]
 # Removes everything an agent left: its session, worktree, local branch, state files and Claude session
 # record. Before that it puts a small archive in ~/.agents-archive/. Without --force it refuses while there
-# are uncommitted changes or commits that are not on GitHub (orch allows --force only after approval 'drop').
+# are uncommitted changes or commits that are not on GitHub (skel allows --force only after approval 'drop').
 set -euo pipefail
 
 die() { echo "agent-clean: $*" >&2; exit 1; }

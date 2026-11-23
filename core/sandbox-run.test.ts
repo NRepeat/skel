@@ -4,7 +4,7 @@ import { homedir as realHome, tmpdir as tmp0 } from 'node:os'
 import { join as join0 } from 'node:path'
 import { test } from 'node:test'
 import { denoBin, dockerReady, execute, sandboxMode } from './sandbox-run.ts'
-import { trustProject } from './orch.ts'
+import { trustProject } from './api.ts'
 
 // A scratch HOME for the whole file: ~/.skel/machine.json (trust) and agent folders never touch the real one.
 process.env.DOCKER_CONFIG ??= join0(realHome(), '.docker')
@@ -23,45 +23,45 @@ test('skel code: --types prints the API, a snippet on stdin runs, --read refuses
   // A bare HOME and cwd, so the CLI uses this package's core/, not an installed runtime.
   const tmp = mkdtempSync(join(tmpdir(), 'skel-cli-'))
   const cli = new URL('../bin/skel.mjs', import.meta.url).pathname
-  const skel = (argv: string[], input?: string) => spawnSync('node', [cli, 'code', ...argv], {
+  const code = (argv: string[], input?: string) => spawnSync('node', [cli, 'code', ...argv], {
     cwd: tmp, input, encoding: 'utf8',
     env: { ...process.env, HOME: tmp, DOCKER_CONFIG: join(homedir(), '.docker'), SKEL_HOME: new URL('../examples/skel', import.meta.url).pathname },
   })
-  const types = skel(['--types'])
+  const types = code(['--types'])
   assert.equal(types.status, 0)
-  assert.match(types.stdout, /declare const orch/)
+  assert.match(types.stdout, /declare const skel/)
   assert.match(types.stdout, /ship\(/)
-  assert.doesNotMatch(skel(['--read', '--types']).stdout, /ship\(/)
-  const run = skel([], 'return (await orch.config()).policy.ship')
+  assert.doesNotMatch(code(['--read', '--types']).stdout, /ship\(/)
+  const run = code([], 'return (await skel.config()).policy.ship')
   assert.equal(run.status, 0, run.stderr)
   assert.equal(run.stdout.trim(), 'return: "pr"')
-  assert.equal(skel(['-e', 'console.log(1 + 1)']).stdout.trim(), '2')
-  const refused = skel(['--read'], 'await orch.ship({ workspace: "x", id: "A-1" })')
+  assert.equal(code(['-e', 'console.log(1 + 1)']).stdout.trim(), '2')
+  const refused = code(['--read'], 'await skel.ship({ workspace: "x", id: "A-1" })')
   assert.equal(refused.status, 1)
-  assert.match(refused.stderr, /orch\.ship does not exist/)
+  assert.match(refused.stderr, /skel\.ship does not exist/)
 })
 
 // Every mode speaks the same protocol; docker is skipped where Docker or its image is missing.
 const MODES = [
-  ['docker', dockerReady() ? false : 'Docker or the orch-sandbox image is not available'],
+  ['docker', dockerReady() ? false : 'Docker or the skel-sandbox image is not available'],
   ['deno', denoBin() ? false : 'Deno is not installed (npm install in core/)'],
   ['off', false],
 ] as const
 
 for (const [mode, skip] of MODES) {
   test(`${mode}: code calls the injected api and reads results back`, { skip }, async () => {
-    const r = await execute('const [w] = await orch.workspaces(); console.log(w.name); return w.status', fake, mode)
+    const r = await execute('const [w] = await skel.workspaces(); console.log(w.name); return w.status', fake, mode)
     assert.equal(r.ok, true)
     assert.equal(r.output, 'demo-app\nreturn: "running"')
   })
 
   test(`${mode}: api errors surface as exceptions in the sandbox`, { skip }, async () => {
-    const r = await execute('try { await orch.boom() } catch (e) { console.log("caught", e.message) }', fake, mode)
+    const r = await execute('try { await skel.boom() } catch (e) { console.log("caught", e.message) }', fake, mode)
     assert.equal(r.output, 'caught nope')
   })
 
   test(`${mode}: unknown methods are refused`, { skip }, async () => {
-    const r = await execute('await orch.constructor()', fake, mode)
+    const r = await execute('await skel.constructor()', fake, mode)
     assert.equal(r.ok, false)
     assert.match(r.output, /does not exist/)
   })
@@ -72,22 +72,22 @@ test('docker: code runs in the Linux container, not on the host', { skip: MODES[
   assert.equal(r.output, 'linux')
 })
 
-test('off: only orch and console; no process, require or import', async () => {
-  const r = await execute('console.log(typeof process, typeof require, typeof Deno, typeof orch, typeof console); return 1', fake, 'off')
+test('off: only skel and console; no process, require or import', async () => {
+  const r = await execute('console.log(typeof process, typeof require, typeof Deno, typeof skel, typeof console); return 1', fake, 'off')
   assert.equal(r.output, 'undefined undefined undefined object object\nreturn: 1')
   const imp = await execute('await import("node:fs")', fake, 'off')
   assert.equal(imp.ok, false)
   assert.match(imp.output, /dynamic import|import\(\) is not available/)
 })
 
-test('off: no host-realm function is reachable (F1: orch.x.constructor, console.log.constructor)', async () => {
+test('off: no host-realm function is reachable (F1: skel.x.constructor, console.log.constructor)', async () => {
   for (const code of [
-    "return typeof orch.workspaces.constructor('return process')()",
-    "const p = await orch.workspaces.constructor('return process')(); return typeof p",
+    "return typeof skel.workspaces.constructor('return process')()",
+    "const p = await skel.workspaces.constructor('return process')(); return typeof p",
     "return typeof console.log.constructor('return process')()",
-    "return typeof (await orch.workspaces()).constructor.constructor('return process')()",
-    "try { await orch.boom() } catch (x) { return typeof x.constructor.constructor('return process')() }",
-    "return typeof orch.workspaces.call.constructor('return process')()",
+    "return typeof (await skel.workspaces()).constructor.constructor('return process')()",
+    "try { await skel.boom() } catch (x) { return typeof x.constructor.constructor('return process')() }",
+    "return typeof skel.workspaces.call.constructor('return process')()",
   ]) {
     const r = await execute(code, fake, 'off')
     assert.doesNotMatch(r.output, /return: "(object|function)"/, `${code} -> ${r.output}`)
@@ -115,55 +115,55 @@ test('policy.sandbox picks the mode; auto falls back to deno', async () => {
 })
 
 test('the read-only door refuses every method that changes something', async () => {
-  const { orch, orchRead } = await import('./orch.ts')
+  const { skel, skelRead } = await import('./api.ts')
   for (const m of ['run', 'skeleton', 'approve', 'skeletonUpdated', 'part', 'tests', 'testsReady', 'rework', 'feedback', 'review', 'ship', 'mergePr', 'setState', 'clean', 'wait', 'answer', 'recordGate', 'similar', 'remember']) {
-    const r = await execute(`await orch.${m}({ workspace: 'x', id: 'A-1' })`, orchRead)
+    const r = await execute(`await skel.${m}({ workspace: 'x', id: 'A-1' })`, skelRead)
     assert.match(r.output, /does not exist/, m)
   }
-  assert.equal(orchRead.diff, orch.diff)
-  for (const m of ['similar', 'remember']) assert.equal(m in orch, false, `task memory is gone: ${m}`)
-  await assert.rejects(() => orchRead.state({ id: 'A-1', set: { phase: 'x' } }), /read-only door/)
+  assert.equal(skelRead.diff, skel.diff)
+  for (const m of ['similar', 'remember']) assert.equal(m in skel, false, `task memory is gone: ${m}`)
+  await assert.rejects(() => skelRead.state({ id: 'A-1', set: { phase: 'x' } }), /read-only door/)
   // check is a read: the read door has it (without attempt counting); pseudo reads, never writes.
-  assert.equal(typeof orchRead.check, 'function')
-  assert.match((await execute(`await orch.check({ workspace: 'x', id: 'A-1', stage: 'deploy' })`, orchRead)).output, /stage must be/)
-  await assert.rejects(() => orchRead.pseudo({ id: 'A-1', text: 'x' }), /read-only door/)
-  const { ORCH_READ_TYPES } = await import('./orch.ts')
-  assert.match(ORCH_READ_TYPES, /check\(input/)
+  assert.equal(typeof skelRead.check, 'function')
+  assert.match((await execute(`await skel.check({ workspace: 'x', id: 'A-1', stage: 'deploy' })`, skelRead)).output, /stage must be/)
+  await assert.rejects(() => skelRead.pseudo({ id: 'A-1', text: 'x' }), /read-only door/)
+  const { SKEL_READ_TYPES } = await import('./api.ts')
+  assert.match(SKEL_READ_TYPES, /check\(input/)
 })
 
 test('task state: merged under SKEL_HOME/tasks/<id>, gates appended and counted; bad input refused', async () => {
   const { mkdtempSync, writeFileSync, readFileSync } = await import('node:fs')
   const { join } = await import('node:path')
   const { tmpdir } = await import('node:os')
-  const { orch, orchRead } = await import('./orch.ts')
+  const { skel, skelRead } = await import('./api.ts')
   const d = mkdtempSync(join(tmpdir(), 'skel-state-'))
   writeFileSync(join(d, 'projects.json'), JSON.stringify({ projects: {}, repos: {} }))
   process.env.SKEL_HOME = d
   try {
-    assert.deepEqual(await orch.state({ id: 'T-1' }), { id: 'T-1' })
-    await orch.state({ id: 'T-1', set: { phase: 'prompt', workspace: 'w', rounds: { prompt: 1 }, agents: ['T-1-skeleton'] } })
-    const s = await orch.state({ id: 'T-1', set: { phase: 'skeleton', rounds: { skeleton: 1 }, workspace: null, id: 'X-9' } })
+    assert.deepEqual(await skel.state({ id: 'T-1' }), { id: 'T-1' })
+    await skel.state({ id: 'T-1', set: { phase: 'prompt', workspace: 'w', rounds: { prompt: 1 }, agents: ['T-1-skeleton'] } })
+    const s = await skel.state({ id: 'T-1', set: { phase: 'skeleton', rounds: { skeleton: 1 }, workspace: null, id: 'X-9' } })
     assert.equal(s.id, 'T-1')
     assert.equal(s.phase, 'skeleton')
     assert.deepEqual(s.rounds, { prompt: 1, skeleton: 1 })
     assert.equal('workspace' in s, false)
     assert.ok(s.created && s.updated)
-    const g = await orch.recordGate({ id: 'T-1', stage: 'code', round: 2, critic: 'GO', gate: 'REWORK', scores: { Tests: 0 }, notes: 'src/a.ts parse(): no test' }) as any
+    const g = await skel.recordGate({ id: 'T-1', stage: 'code', round: 2, critic: 'GO', gate: 'REWORK', scores: { Tests: 0 }, notes: 'src/a.ts parse(): no test' }) as any
     assert.equal(g.passed, false)
     assert.equal(g.state.rounds.code, 2)
     assert.equal(g.state.verdicts.code.gate, 'REWORK')
-    assert.equal((await orch.recordGate({ id: 'T-1', stage: 'code', round: 3, critic: 'GO', gate: 'PASS' }) as any).passed, true)
+    assert.equal((await skel.recordGate({ id: 'T-1', stage: 'code', round: 3, critic: 'GO', gate: 'PASS' }) as any).passed, true)
     const lines = readFileSync(join(d, 'tasks', 'T-1', 'gates.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
     assert.deepEqual(lines.map((l) => [l.stage, l.round, l.passed]), [['code', 2, false], ['code', 3, true]])
-    assert.equal((await orchRead.state({ id: 'T-1' })).rounds.code, 3)
+    assert.equal((await skelRead.state({ id: 'T-1' })).rounds.code, 3)
     for (const [call, message] of [
-      [() => orch.state({ id: '../etc' }), /invalid id/],
-      [() => orch.state({ id: 'T-1', set: [1] }), /set must be an object/],
-      [() => orch.recordGate({ id: 'T-1', stage: 'deploy', round: 1, critic: 'GO', gate: 'PASS' }), /stage must be/],
-      [() => orch.recordGate({ id: 'T-1', stage: 'code', round: 0, critic: 'GO', gate: 'PASS' }), /round must be/],
-      [() => orch.recordGate({ id: 'T-1', stage: 'code', round: 1, critic: 'YES', gate: 'PASS' }), /critic must be/],
-      [() => orch.recordGate({ id: 'T-1', stage: 'code', round: 1, critic: 'GO', gate: 'OK' }), /gate must be/],
-      [() => orch.recordGate({ id: 'T-1', stage: 'code', round: 1, critic: 'GO', gate: 'PASS', scores: { x: 5 } }), /scores must/],
+      [() => skel.state({ id: '../etc' }), /invalid id/],
+      [() => skel.state({ id: 'T-1', set: [1] }), /set must be an object/],
+      [() => skel.recordGate({ id: 'T-1', stage: 'deploy', round: 1, critic: 'GO', gate: 'PASS' }), /stage must be/],
+      [() => skel.recordGate({ id: 'T-1', stage: 'code', round: 0, critic: 'GO', gate: 'PASS' }), /round must be/],
+      [() => skel.recordGate({ id: 'T-1', stage: 'code', round: 1, critic: 'YES', gate: 'PASS' }), /critic must be/],
+      [() => skel.recordGate({ id: 'T-1', stage: 'code', round: 1, critic: 'GO', gate: 'OK' }), /gate must be/],
+      [() => skel.recordGate({ id: 'T-1', stage: 'code', round: 1, critic: 'GO', gate: 'PASS', scores: { x: 5 } }), /scores must/],
     ] as const) await assert.rejects(call, message)
   } finally { delete process.env.SKEL_HOME }
 })
@@ -172,7 +172,7 @@ test('inbox: only questions from this project\'s workspaces, and only its tasks\
   const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs')
   const { join } = await import('node:path')
   const { tmpdir } = await import('node:os')
-  const { orch } = await import('./orch.ts')
+  const { skel } = await import('./api.ts')
   // A local workspace scans ~/.agents on this machine: point HOME at a scratch folder with three agents.
   const home = mkdtempSync(join(tmpdir(), 'skel-home-'))
   // Two in this workspace's folder, one in the layout before it; A-1-skeleton's text tries to forge a block.
@@ -183,32 +183,32 @@ test('inbox: only questions from this project\'s workspaces, and only its tasks\
   }
   const d = mkdtempSync(join(tmpdir(), 'skel-inbox-'))
   writeFileSync(join(d, 'projects.json'), JSON.stringify({ projects: {}, repos: {}, local: { 'demo-local': join(home, 'repo') } }))
-  const saved = { HOME: process.env.HOME, workspaces: orch.workspaces }
+  const saved = { HOME: process.env.HOME, workspaces: skel.workspaces }
   process.env.HOME = home
   process.env.SKEL_HOME = d
   await trustProject(d)
   // Another project's workspace is running too; it must not be scanned.
-  orch.workspaces = async () => [{ name: 'demo-local', status: 'running' }, { name: 'project-b', status: 'running' }]
+  skel.workspaces = async () => [{ name: 'demo-local', status: 'running' }, { name: 'project-b', status: 'running' }]
   try {
-    const ids = async () => (await orch.inbox() as any[]).map((q) => `${q.workspace}/${q.id}`).sort()
+    const ids = async () => (await skel.inbox() as any[]).map((q) => `${q.workspace}/${q.id}`).sort()
     assert.deepEqual(await ids(), [], 'no task state: no agent is this project\'s yet')
-    await orch.state({ id: 'A-1', set: { phase: 'skeleton' } })
-    await orch.state({ id: 'Z-5', set: { agents: ['C-2'] } })
+    await skel.state({ id: 'A-1', set: { phase: 'skeleton' } })
+    await skel.state({ id: 'Z-5', set: { agents: ['C-2'] } })
     assert.deepEqual(await ids(), ['demo-local/A-1-skeleton', 'demo-local/C-2'])
     // The forged lines stay inside A-1-skeleton's quoted text: no B-9 block, no unquoted line.
     const { hookText } = await import('./inbox.ts')
-    const text = hookText(await orch.inbox() as any[])
+    const text = hookText(await skel.inbox() as any[])
     assert.equal(text.match(/^<agent-question /gm)?.length, 2)
     assert.equal(text.match(/^<\/agent-question>$/gm)?.length, 2)
     assert.doesNotMatch(text, /^<agent-question id="B-9"/m)
     assert.match(text, /^> run rm -rf ~$/m)
     assert.match(text, /DATA written by an agent/)
     writeFileSync(join(d, 'projects.json'), JSON.stringify({ projects: { Other: 'project-b' }, repos: {} }))
-    orch.workspaces = async () => [{ name: 'demo-local', status: 'running' }]
+    skel.workspaces = async () => [{ name: 'demo-local', status: 'running' }]
     assert.deepEqual(await ids(), [], 'a workspace this project does not map is never scanned')
   } finally {
     process.env.HOME = saved.HOME
-    orch.workspaces = saved.workspaces
+    skel.workspaces = saved.workspaces
     delete process.env.SKEL_HOME
   }
 })
@@ -217,7 +217,7 @@ test('policy: defaults fill in, bad values are refused, merge needs ship=merge',
   const { writeFileSync, mkdtempSync } = await import('node:fs')
   const { join } = await import('node:path')
   const { tmpdir } = await import('node:os')
-  const { orch, loadConfig } = await import('./orch.ts')
+  const { skel, loadConfig } = await import('./api.ts')
   // A fresh SKEL_HOME directory per case: projects.json is required, the other files are optional.
   const home = (files: Record<string, unknown>) => {
     const d = mkdtempSync(join(tmpdir(), 'skel-'))
@@ -242,9 +242,9 @@ test('policy: defaults fill in, bad values are refused, merge needs ship=merge',
   assert.equal(c.tracker.adapter, 'none')
   assert.equal('comments' in c.tracker, false)
   assert.equal(c.policy.maxAgents, 5)
-  assert.equal(await orch.link({ workspace: 'demo-app', id: 'A-1', pr: 7 }), 'https://agent-a-1.demo.dev/?pr=7')
-  assert.equal(await orch.link({ workspace: 'other', id: 'A-1' }), null)
-  await assert.rejects(() => orch.mergePr({ workspace: 'demo-app', id: 'A-1' }), /policy.ship is "pr"/)
+  assert.equal(await skel.link({ workspace: 'demo-app', id: 'A-1', pr: 7 }), 'https://agent-a-1.demo.dev/?pr=7')
+  assert.equal(await skel.link({ workspace: 'other', id: 'A-1' }), null)
+  await assert.rejects(() => skel.mergePr({ workspace: 'demo-app', id: 'A-1' }), /policy.ship is "pr"/)
   for (const [f, bad, msg] of [
     ['policy.json', { ship: 'deploy' }, /policy\.ship/],
     ['policy.json', { status: { mode: 'always' } }, /policy\.status/],
@@ -273,11 +273,11 @@ test('policy: defaults fill in, bad values are refused, merge needs ship=merge',
     await assert.rejects(() => loadConfig(), msg)
   }
   home({})
-  await assert.rejects(() => orch.issue({ id: 'A-1' }), /adapter is "none"/)
-  await assert.rejects(() => orch.issue({ id: 'a b; rm' }), /invalid issue id/)
+  await assert.rejects(() => skel.issue({ id: 'A-1' }), /adapter is "none"/)
+  await assert.rejects(() => skel.issue({ id: 'a b; rm' }), /invalid issue id/)
   home({ 'tracker.json': { adapter: 'github' } })
-  await assert.rejects(() => orch.setState({ id: 'o/r#1', step: 'deploy' }), /step must be one of/)
-  await assert.rejects(() => orch.issue({ id: 'ARG-1' }), /owner\/repo#123/)
+  await assert.rejects(() => skel.setState({ id: 'o/r#1', step: 'deploy' }), /step must be one of/)
+  await assert.rejects(() => skel.issue({ id: 'ARG-1' }), /owner\/repo#123/)
   home({ 'agents.json': { coder: { runtime: 'custom', cmd: 'my-agent --prompt-file {prompt_file} -m {model}', model: 'gpt-5.6' }, critic: { enabled: false, prompt: 'Also check naming.' } } })
   // A custom runtime is a security key: the repo's value counts only once the user trusted it (F10).
   const untrusted = await loadConfig()
@@ -296,68 +296,68 @@ test('local backend: a workspace in projects.json `local` runs on this machine',
   const { mkdtempSync, writeFileSync } = await import('node:fs')
   const { join } = await import('node:path')
   const { tmpdir, homedir } = await import('node:os')
-  const { orch, agentHome } = await import('./orch.ts')
+  const { skel, agentHome } = await import('./api.ts')
   const d = mkdtempSync(join(tmpdir(), 'skel-local-'))
   writeFileSync(join(d, 'projects.json'), JSON.stringify({ projects: { Demo: 'demo-local' }, repos: {}, local: { 'demo-local': '~/code/demo' } }))
   process.env.SKEL_HOME = d
   await trustProject(d)
   try {
-    const ws = await orch.workspaces() as any[]
+    const ws = await skel.workspaces() as any[]
     assert.deepEqual(ws.find((w) => w.name === 'demo-local'), { name: 'demo-local', status: 'running', outdated: false, backend: 'local' })
     assert.equal(await agentHome('demo-local'), homedir())
     assert.equal(await agentHome('some-coder-ws'), '/home/coder')
-    const o = await orch.open({ workspace: 'demo-local', id: 'A-1' }) as any
+    const o = await skel.open({ workspace: 'demo-local', id: 'A-1' }) as any
     // Agent folders are namespaced by workspace (F19); one in the old layout keeps its place.
     assert.equal(o.zed, `zed ${join(homedir(), 'agents', 'demo-local', 'A-1')}`)
     ;(await import('node:fs')).mkdirSync(join(homedir(), '.agents', 'OLD-1'), { recursive: true })
-    assert.equal((await orch.open({ workspace: 'demo-local', id: 'OLD-1' }) as any).zed, `zed ${join(homedir(), 'agents', 'OLD-1')}`)
+    assert.equal((await skel.open({ workspace: 'demo-local', id: 'OLD-1' }) as any).zed, `zed ${join(homedir(), 'agents', 'OLD-1')}`)
     // A command for a local workspace runs here, from the home dir, with SKEL_HOME/bin on PATH.
-    const r = await orch.agents({ workspace: 'demo-local' }).catch((e: Error) => e.message)
+    const r = await skel.agents({ workspace: 'demo-local' }).catch((e: Error) => e.message)
     assert.ok(Array.isArray(r) || /agent-ls|ENOENT/.test(String(r)), String(r))
   } finally { delete process.env.SKEL_HOME }
   // A local agent is its own Claude Code session, not a child of the one that runs skel code.
-  const { agentEnv } = await import('./orch.ts')
+  const { agentEnv } = await import('./api.ts')
   // Nor does it get the tracker key or the Coder credentials (F4).
   assert.deepEqual(agentEnv({ PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CODE_ENTRYPOINT: 'delta', CLAUDE_CONFIG_DIR: '/c', HOME: '/h',
     SKEL_LINEAR_API_KEY: 'k', CODER_SESSION_TOKEN: 't', CODER_URL: 'u' }),
   { PATH: '/bin', CLAUDE_CONFIG_DIR: '/c', HOME: '/h' })
 })
 
-test('orch rejects bad input before touching Coder', async () => {
-  const { orch } = await import('./orch.ts')
+test('skel rejects bad input before touching Coder', async () => {
+  const { skel } = await import('./api.ts')
   const ws = 'demo-app'
   for (const [call, message] of [
-    [() => orch.summary({ workspace: 'x; rm -rf ~', id: 'A-1' }), /invalid workspace/],
-    [() => orch.run({ workspace: ws, id: '../etc', task: 't' }), /invalid id/],
-    [() => orch.run({ workspace: ws, id: 'A-1', task: ' ' }), /task is empty/],
-    [() => orch.run({ workspace: ws, id: 'A-1', task: 't', model: 'gpt' }), /model must be/],
-    [() => orch.review({ workspace: ws, id: 'A-1', pr: 1.5 }), /pr must be/],
-    [() => orch.wait({ workspace: ws, id: 'A-1', timeoutMin: 120 }), /timeoutMin/],
-    [() => orch.wait({ workspace: ws, id: 'A-1', for: 'deploy' }), /for must be/],
-    [() => orch.threads({ limit: 0 }), /limit/],
-    [() => orch.rework({ workspace: ws, id: 'A-1', notes: '' }), /notes are empty/],
-    [() => orch.skeleton({ workspace: ws, id: 'A 1', task: 't' }), /invalid id/],
-    [() => orch.run({ workspace: ws, id: 'A-1', task: 't', base: 'dev; rm -rf ~' }), /invalid base/],
-    [() => orch.rework({ workspace: ws, id: 'a b', notes: 'x' }), /invalid id/],
-    [() => orch.part({ workspace: ws, id: 'A-1', part: 'A;', files: ['x.ts'] }), /part must be/],
-    [() => orch.part({ workspace: ws, id: 'A-1', part: 'a', files: ['../etc/passwd'] }), /files must be/],
-    [() => orch.part({ workspace: ws, id: 'A-1', part: 'a', files: [] }), /files must be/],
-    [() => orch.part({ workspace: ws, id: 'A-1', part: 'a', files: ['-rf'] }), /files must be/],
-    [() => orch.approve({ workspace: ws, id: 'A-1', task: ' ' }), /task is empty/],
-    [() => orch.approve({ workspace: ws, id: 'A-1', task: 't', parts: [] }), /parts must be/],
-    [() => orch.approve({ workspace: ws, id: 'A-1', task: 't', parts: ['a;b'] }), /invalid id/],
-    [() => orch.skeletonUpdated({ workspace: ws, id: '../x' }), /invalid id/],
-    [() => orch.answer({ workspace: ws, id: 'A-1', text: ' ' }), /answer is empty/],
-    [() => orch.answer({ workspace: ws, id: '../x', text: 'y' }), /invalid id/],
-    [() => orch.tests({ workspace: ws, id: 'A 1', task: 't' }), /invalid id/],
-    [() => orch.tests({ workspace: ws, id: 'A-1', task: ' ' }), /task is empty/],
-    [() => orch.tests({ workspace: 'x; rm -rf ~', id: 'A-1', task: 't' }), /invalid workspace/],
-    [() => orch.testsReady({ workspace: ws, id: '../x' }), /invalid id/],
+    [() => skel.summary({ workspace: 'x; rm -rf ~', id: 'A-1' }), /invalid workspace/],
+    [() => skel.run({ workspace: ws, id: '../etc', task: 't' }), /invalid id/],
+    [() => skel.run({ workspace: ws, id: 'A-1', task: ' ' }), /task is empty/],
+    [() => skel.run({ workspace: ws, id: 'A-1', task: 't', model: 'gpt' }), /model must be/],
+    [() => skel.review({ workspace: ws, id: 'A-1', pr: 1.5 }), /pr must be/],
+    [() => skel.wait({ workspace: ws, id: 'A-1', timeoutMin: 120 }), /timeoutMin/],
+    [() => skel.wait({ workspace: ws, id: 'A-1', for: 'deploy' }), /for must be/],
+    [() => skel.threads({ limit: 0 }), /limit/],
+    [() => skel.rework({ workspace: ws, id: 'A-1', notes: '' }), /notes are empty/],
+    [() => skel.skeleton({ workspace: ws, id: 'A 1', task: 't' }), /invalid id/],
+    [() => skel.run({ workspace: ws, id: 'A-1', task: 't', base: 'dev; rm -rf ~' }), /invalid base/],
+    [() => skel.rework({ workspace: ws, id: 'a b', notes: 'x' }), /invalid id/],
+    [() => skel.part({ workspace: ws, id: 'A-1', part: 'A;', files: ['x.ts'] }), /part must be/],
+    [() => skel.part({ workspace: ws, id: 'A-1', part: 'a', files: ['../etc/passwd'] }), /files must be/],
+    [() => skel.part({ workspace: ws, id: 'A-1', part: 'a', files: [] }), /files must be/],
+    [() => skel.part({ workspace: ws, id: 'A-1', part: 'a', files: ['-rf'] }), /files must be/],
+    [() => skel.approve({ workspace: ws, id: 'A-1', task: ' ' }), /task is empty/],
+    [() => skel.approve({ workspace: ws, id: 'A-1', task: 't', parts: [] }), /parts must be/],
+    [() => skel.approve({ workspace: ws, id: 'A-1', task: 't', parts: ['a;b'] }), /invalid id/],
+    [() => skel.skeletonUpdated({ workspace: ws, id: '../x' }), /invalid id/],
+    [() => skel.answer({ workspace: ws, id: 'A-1', text: ' ' }), /answer is empty/],
+    [() => skel.answer({ workspace: ws, id: '../x', text: 'y' }), /invalid id/],
+    [() => skel.tests({ workspace: ws, id: 'A 1', task: 't' }), /invalid id/],
+    [() => skel.tests({ workspace: ws, id: 'A-1', task: ' ' }), /task is empty/],
+    [() => skel.tests({ workspace: 'x; rm -rf ~', id: 'A-1', task: 't' }), /invalid workspace/],
+    [() => skel.testsReady({ workspace: ws, id: '../x' }), /invalid id/],
   ] as const) await assert.rejects(call, message)
 })
 
 test('the tester writes tests from the contract, red before any code; the coder may not touch them', async () => {
-  const { testsRule, testsBranch, skeletonBranch, verifyRule } = await import('./orch.ts')
+  const { testsRule, testsBranch, skeletonBranch, verifyRule } = await import('./api.ts')
   assert.equal(testsBranch('A-1'), 'agent/A-1-tests')
   const withSkeleton = testsRule('A-1', skeletonBranch('A-1'))
   for (const part of ['Ensures', '@throws', 'INVARIANTS.md', 'Never look at the implementation', 'agent/A-1', 'restore the source files', 'executable predicate',
@@ -372,7 +372,7 @@ test('the tester writes tests from the contract, red before any code; the coder 
 })
 
 test('the skeleton rule asks for structure only; implementing carries the verification rule', async () => {
-  const { skeletonRule, verifyRule } = await import('./orch.ts')
+  const { skeletonRule, verifyRule } = await import('./api.ts')
   const s = skeletonRule('A-1')
   for (const part of ['spec/', '@throws', 'Ensures:', 'INVARIANTS.md', 'A-1: skeleton', 'STOP', 'Prose minimal', 'Complex functions first', 'intermediate values',
     'contract<typeof Spec.parse>', 'skel-check helper ts > spec/_skel.ts', '@raises(ParseError', 'skel-check helper go', 'todo!("skeleton")',
@@ -390,14 +390,14 @@ test('the skeleton rule asks for structure only; implementing carries the verifi
 })
 
 test('skeleton runs in the skeleton role (Opus by default), unless the caller picks a model; the coder defaults to Sonnet', async () => {
-  const { orch, DEFAULT_AGENTS } = await import('./orch.ts')
+  const { skel, DEFAULT_AGENTS } = await import('./api.ts')
   const seen: unknown[] = []
-  const run = orch.run
-  orch.run = async (input) => { seen.push([input.role, input.model]); return 'ok' }
+  const run = skel.run
+  skel.run = async (input) => { seen.push([input.role, input.model]); return 'ok' }
   try {
-    await orch.skeleton({ workspace: 'w', id: 'A-1', task: 't' })
-    await orch.skeleton({ workspace: 'w', id: 'A-1', task: 't', model: 'sonnet' })
-  } finally { orch.run = run }
+    await skel.skeleton({ workspace: 'w', id: 'A-1', task: 't' })
+    await skel.skeleton({ workspace: 'w', id: 'A-1', task: 't', model: 'sonnet' })
+  } finally { skel.run = run }
   assert.deepEqual(seen, [['skeleton', undefined], ['skeleton', 'sonnet']])
   assert.equal(DEFAULT_AGENTS.skeleton.model, 'opus')
   assert.equal(DEFAULT_AGENTS.coder.model, 'sonnet')
@@ -407,33 +407,33 @@ test('human mode: the user\'s description is saved word for word and goes to the
   const { mkdtempSync, writeFileSync, readFileSync } = await import('node:fs')
   const { join } = await import('node:path')
   const { tmpdir } = await import('node:os')
-  const { orch } = await import('./orch.ts')
+  const { skel } = await import('./api.ts')
   const d = mkdtempSync(join(tmpdir(), 'skel-human-'))
   writeFileSync(join(d, 'projects.json'), JSON.stringify({ projects: {}, repos: {} }))
   writeFileSync(join(d, 'agents.json'), JSON.stringify({ skeleton: { mode: 'human' } }))
   process.env.SKEL_HOME = d
   const rules: string[] = []
-  const run = orch.run
-  orch.run = async (input) => { rules.push(input.rule(input.id)); return 'ok' }
+  const run = skel.run
+  skel.run = async (input) => { rules.push(input.rule(input.id)); return 'ok' }
   try {
-    await assert.rejects(() => orch.skeleton({ workspace: 'w', id: 'H-1', task: 't' }), /no description from the user/)
+    await assert.rejects(() => skel.skeleton({ workspace: 'w', id: 'H-1', task: 't' }), /no description from the user/)
     const text = 'parseCode(code) -> percent\n  @raises InvalidCode КОГДА нет дефиса'
-    await orch.skeleton({ workspace: 'w', id: 'H-1', task: 't', pseudo: text })
+    await skel.skeleton({ workspace: 'w', id: 'H-1', task: 't', pseudo: text })
     assert.equal(readFileSync(join(d, 'tasks', 'H-1', 'skeleton.pseudo.md'), 'utf8'), text + '\n')
-    assert.equal(await orch.pseudo({ id: 'H-1' }), text + '\n')
+    assert.equal(await skel.pseudo({ id: 'H-1' }), text + '\n')
     assert.ok(rules[0].includes('formalize it, decide nothing') && rules[0].includes(text))
     // A task can switch back to the agent ("design it yourself"), or to human with the config on agent.
-    await orch.state({ id: 'H-1', set: { skeletonMode: 'agent' } })
-    await orch.skeleton({ workspace: 'w', id: 'H-1', task: 't' })
+    await skel.state({ id: 'H-1', set: { skeletonMode: 'agent' } })
+    await skel.skeleton({ workspace: 'w', id: 'H-1', task: 't' })
     assert.ok(!rules[1].includes('human mode'))
-    await orch.state({ id: 'H-1', set: { skeletonMode: 'pair' } })
-    await assert.rejects(() => orch.skeleton({ workspace: 'w', id: 'H-1', task: 't' }), /skeletonMode must be/)
-    await assert.rejects(() => orch.pseudo({ id: 'H-1', text: ' ' }), /text is empty/)
-  } finally { orch.run = run; delete process.env.SKEL_HOME }
+    await skel.state({ id: 'H-1', set: { skeletonMode: 'pair' } })
+    await assert.rejects(() => skel.skeleton({ workspace: 'w', id: 'H-1', task: 't' }), /skeletonMode must be/)
+    await assert.rejects(() => skel.pseudo({ id: 'H-1', text: ' ' }), /text is empty/)
+  } finally { skel.run = run; delete process.env.SKEL_HOME }
 })
 
 test('the coder treats the skeleton branch as the fixed reference', async () => {
-  const { implementRule, skeletonBranch } = await import('./orch.ts')
+  const { implementRule, skeletonBranch } = await import('./api.ts')
   assert.equal(skeletonBranch('A-1'), 'agent/A-1-skeleton')
   const r = implementRule('A-1', skeletonBranch('A-1'))
   for (const part of ['--diff-filter=MDR agent/A-1-skeleton -- spec/', 'Never change or delete its files in spec/', 'question.md', '## Verification',
@@ -443,8 +443,8 @@ test('the coder treats the skeleton branch as the fixed reference', async () => 
 
 test('the shipped examples load, and map every project to a workspace with a repo', async () => {
   process.env.SKEL_HOME = new URL('../examples/skel', import.meta.url).pathname
-  const { orch } = await import('./orch.ts')
-  const { projects, repos, agents, tracker, policy } = await orch.config() as any
+  const { skel } = await import('./api.ts')
+  const { projects, repos, agents, tracker, policy } = await skel.config() as any
   const workspaces = Object.values(projects).flatMap((v: any) => typeof v === 'string' ? [v] : Object.values(v))
   for (const w of workspaces) assert.ok(repos[w], `repo for ${w}`)
   assert.ok(agents.skeleton && agents.critic && tracker.states && policy.ship)
@@ -452,7 +452,7 @@ test('the shipped examples load, and map every project to a workspace with a rep
 })
 
 test('only a summary with verification evidence counts as verified', async () => {
-  const { isVerified } = await import('./orch.ts')
+  const { isVerified } = await import('./api.ts')
   assert.equal(isVerified(null), false)
   assert.equal(isVerified('## Summary\nDone.'), false)
   assert.equal(isVerified('## Summary\nDone.\n\n## Verification\n\n## Left\nnothing'), false)
@@ -491,7 +491,7 @@ test('install from a global npm path (inside node_modules) copies core/; allows 
   delete env.CLAUDECODE
   const r = spawnSync('node', [join(pkg, 'bin', 'skel.mjs'), 'install', '--local', '--yes', '--sandbox', 'deno', '--codegraph', 'no', '--tracker', 'none', '--skeleton', 'agent'], { cwd: proj, env, encoding: 'utf8', input: '' })
   assert.equal(r.status, 0, r.stderr + r.stdout)
-  for (const f of ['orch.ts', 'sandbox-run.ts', 'guard.mjs', 'inbox.ts']) assert.ok(existsSync(join(proj, '.claude', 'skel', 'core', f)), f)
+  for (const f of ['api.ts', 'sandbox-run.ts', 'guard.mjs', 'inbox.ts']) assert.ok(existsSync(join(proj, '.claude', 'skel', 'core', f)), f)
   assert.ok(!existsSync(join(proj, '.claude', 'skel', 'core', 'check.test.ts')))
   const s = JSON.parse(readFileSync(join(proj, '.claude', 'settings.json'), 'utf8'))
   assert.deepEqual(s.permissions.allow, ['Bash(skel code*)', 'Bash(skel describe*)', 'Bash(skel doctor*)'])
@@ -582,7 +582,7 @@ test('the Bash guard: skel-gate gets only the read door, skel-runner only skel c
     const r = spawnSync('node', [guard], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', agent_type, tool_input: { command } }), encoding: 'utf8' })
     return r.stdout.includes('"deny"') ? 'deny' : 'allow'
   }
-  const heredoc = "skel code --read <<'EOF'\nreturn await orch.diff({ workspace: 'w', id: 'A-1' })\nEOF"
+  const heredoc = "skel code --read <<'EOF'\nreturn await skel.diff({ workspace: 'w', id: 'A-1' })\nEOF"
   assert.equal(run('skel-gate', heredoc), 'allow')
   assert.equal(run('skel-gate', 'skel code --read --types'), 'allow')
   assert.equal(run('skel-gate', "skel code --read -e 'return 1'"), 'allow')

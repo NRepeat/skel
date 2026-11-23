@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # agent-ship <ID>: ship an agent's work: push the branch agent/<ID> and open its PR, or, when the PR is
 # already open (a rework round), update its description. Fails when no PR exists afterwards.
-# Run by orch.ship (after the user's yes), never by the agent itself.
+# Run by skel.ship (after the user's yes), never by the agent itself.
 set -euo pipefail
 die() { echo "agent-ship: $*" >&2; exit 1; }
 
