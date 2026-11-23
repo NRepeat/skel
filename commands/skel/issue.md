@@ -14,9 +14,9 @@ Arguments: $ARGUMENTS
 </execution_context>
 
 <process>
-- `find <query>`: `return await orch.findIssues({ query: '<query>' })` through `skel code`; one line
+- `find <query>`: `return await skel.findIssues({ query: '<query>' })` through `skel code`; one line
   each: id, state, project, title.
-- `<issue id>`: `return await orch.issue({ id: '<id>' })`; show title, project, labels, state and a
+- `<issue id>`: `return await skel.issue({ id: '<id>' })`; show title, project, labels, state and a
   short description, and ask whether to run it. On yes, follow ~/.claude/skel/workflows/task.md.
 - Tracker adapter `none`: say so and offer `skel config set tracker.adapter linear|github`.
 </process>

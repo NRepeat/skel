@@ -6,9 +6,9 @@ Write the coding agent's prompt, gate it, get the user's yes. Snippets run as in
 
 ```js
 const id = '<ID>'
-const cfg = await orch.config()
-if (cfg.tracker.adapter !== 'none') await orch.setState({ id, step: 'prompt' })
-return await orch.state({ id, set: { phase: 'prompt' } })
+const cfg = await skel.config()
+if (cfg.tracker.adapter !== 'none') await skel.setState({ id, step: 'prompt' })
+return await skel.state({ id, set: { phase: 'prompt' } })
 ```
 
 ## 2. Write it
@@ -21,11 +21,11 @@ Fill `~/.claude/skel/templates/coder-prompt.md` from the issue, the mapping and 
   the existing functions to reuse that `task.md` step 1 found); the project decisions that apply;
 - no secrets; no open choice left to the coder.
 
-Do not add the verification, skeleton or tester rules: orch appends them to every run.
+Do not add the verification, skeleton or tester rules: skel appends them to every run.
 
 ```js
 const id = '<ID>'
-return await orch.state({ id, set: { prompt: `<the prompt>` } })
+return await skel.state({ id, set: { prompt: `<the prompt>` } })
 ```
 
 ## 3. Gate `prompt`
@@ -40,8 +40,8 @@ passed). The user's corrections: apply them, save, and gate again only if they c
 
 ```js
 const id = '<ID>'
-await orch.approval({ id, stage: 'prompt', by: '<user | autonomous>' })
-return await orch.state({ id, set: { decisions: ['<the user\'s words that decided something>'] } })
+await skel.approval({ id, stage: 'prompt', by: '<user | autonomous>' })
+return await skel.state({ id, set: { decisions: ['<the user\'s words that decided something>'] } })
 ```
 
 Exit: `approvals.prompt` set. A prompt the user rejects after the gate passed is an escape

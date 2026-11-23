@@ -9,7 +9,7 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
   - `agent/<ID>-tests`: Sonnet. Tests from the contract only. Red on the stubs. Never sees the code.
   - `agent/<ID>`: Sonnet. Code only inside the regions. Merges the tests and makes them green. Never edits `spec/` or the tests.
 - The LLM describes minimally and writes code: one line of prose per contract; the predicate is the truth.
-- Gate at every stage: `orch.check` first (a script: skel-check), then `skel-critic` (user's words vs artifact) + `skel-gate` (what a script cannot judge). Max 2 LLM rework rounds, then the user.
+- Gate at every stage: `skel.check` first (a script: skel-check), then `skel-critic` (user's words vs artifact) + `skel-gate` (what a script cannot judge). Max 2 LLM rework rounds, then the user.
 
 ## Contracts (references/contracts.md)
 - TS: stub `spec/<path>.d.ts`; `spec/<path>.contract.ts`: `export const parse = contract<typeof Spec.parse>({ examples, requires: [[label, pred]], ensures: [['WHEN … THEN …', (r, ...args) => …]], throws: [['ParseError', (...args) => …]] })`. Helper: `skel-check helper ts > spec/_skel.ts`.
@@ -17,21 +17,21 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 - Go: `spec/<pkg>/contracts.go`, `SkelContracts` map `{Fn, Examples, Ensures, Throws}`. Rust: `spec/<path>_contract.rs`, fns `examples_<fn>`, `ensures_<fn>__<what>`, `raises_<fn>__<Variant>`.
 - Each Ensures line = one predicate, label word for word. Each `@throws` = one throws entry, a declared error.
 - Source files: one region per function, `// @skel:begin <fn>` … `// @skel:end <fn>` (Python `#`), body `throw new Error('skeleton')` / `raise NotImplementedError` / `panic("skeleton")` / `todo!("skeleton")`. Coder: inside regions + imports only.
-- `orch.check({ workspace, id, stage: 'skeleton' | 'code' })` runs them in the worktree: structure, tsc, every predicate on the code (fast-check / hypothesis / proptest when present), tests. Failure: `notes` go back to that component, no LLM, max `policy.checkAttempts` (3); `exhausted` -> the user.
-- Human mode (`agents.skeleton.mode: human`, or per task "I'll write the skeleton"): the user describes the functions (`templates/skeleton.pseudo.md`): pseudocode with `@requires/@ensures/@raises`, a typed signature + docstring, or prose, any language (WHEN/THEN, КОГДА/ТО). Save it word for word: `orch.pseudo`. The agent only formalizes; a gap -> it proposes exact lines, the user accepts, only accepted lines go in. Check: 1:1 names, arity, types, counts, error names.
+- `skel.check({ workspace, id, stage: 'skeleton' | 'code' })` runs them in the worktree: structure, tsc, every predicate on the code (fast-check / hypothesis / proptest when present), tests. Failure: `notes` go back to that component, no LLM, max `policy.checkAttempts` (3); `exhausted` -> the user.
+- Human mode (`agents.skeleton.mode: human`, or per task "I'll write the skeleton"): the user describes the functions (`templates/skeleton.pseudo.md`): pseudocode with `@requires/@ensures/@raises`, a typed signature + docstring, or prose, any language (WHEN/THEN, КОГДА/ТО). Save it word for word: `skel.pseudo`. The agent only formalizes; a gap -> it proposes exact lines, the user accepts, only accepted lines go in. Check: 1:1 names, arity, types, counts, error names.
 - Human mode, loose chat: YOU draft the pseudocode from their words (their names and wording, guesses on `# ? assumed: …` lines), show it, and save only the version they approve.
 - Design rules: the skeleton agent reads `references/functions.md` always, `patterns.md` for structure choices; contract-line tags `pattern: <name>`, `atomic:`, `port: <system>`, `why: <rule id> <reason>`, `reuses: <path#symbol>` / `new: <why>`. skel-check enforces the `[check]` rules (F-*, P-*, F-dup); `error` fails, `warn` goes to skel-gate; `policy.checks` overrides.
 - Architecture (`references/architecture.md`, optional `.skel/architecture.json`, preset `modular` | `fsd` | `custom`): A1 surface-only, A2 no cycles, A3 shared imports no module, A4 domain/ no IO, A5 no module imports app, A6 slice->slice (warn), A7 declared modules (`// @skel:module <name>` in every stub), A8 allowed deps. Both stages. `spec/ARCHITECTURE.md` is the user's (`skel arch render --write`); never edit it in a task.
 - Backend: `local` (worktrees in `~/agents/<workspace>/<id>` on this machine; NOT isolated from the user's account: Keychain, ~/.ssh, files) or Coder (`coder ssh`). Mixed allowed.
 
 ## One door
-- Reach agents ONLY via `skel code`: JS on stdin, runs in a sandbox, only `orch` visible.
+- Reach agents ONLY via `skel code`: JS on stdin, runs in a sandbox, only `skel` visible.
 - `skel code --types`: the full API. `skel code --read`: read-only (for the gate).
-- Never call `coder`, `orch.ts`, git in agent worktrees, or the tracker directly.
-- Example: `echo 'return await orch.summary({workspace:"w", id:"A-1"})' | skel code`
+- Never call `coder`, `api.ts`, git in agent worktrees, or the tracker directly.
+- Example: `echo 'return await skel.summary({workspace:"w", id:"A-1"})' | skel code`
 - Chain many calls in one script. `wait` blocks max 9 min per call. Call it again.
 
-## orch API (names)
+## skel API (names)
 - Setup: `workspaces config projects link open`
 - Tracker: `issue setState findIssues`. Status only. No comments exist.
 - Run: `skeleton pseudo approve skeletonUpdated part tests testsReady run`
@@ -49,27 +49,27 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 3. Choose the phase mechanically:
    - any new exported function/module/type means a skeleton;
    - else a small fix, which skips the skeleton.
-4. Skeleton (`orch.skeleton`; human mode: the user's description first, `orch.pseudo`).
-   - `orch.check` stage `skeleton` until it passes (or `exhausted`).
-   - Show the `spec/` diff and the `orch.open` link. Gate `skeleton` in parallel.
+4. Skeleton (`skel.skeleton`; human mode: the user's description first, `skel.pseudo`).
+   - `skel.check` stage `skeleton` until it passes (or `exhausted`).
+   - Show the `spec/` diff and the `skel.open` link. Gate `skeleton` in parallel.
    - The skeleton gate scores fit, composability, observability, predicate meaning. User yes.
 5. Approve:
-   - tests (`orch.tests`) and coder (`orch.approve`) start in parallel;
+   - tests (`skel.tests`) and coder (`skel.approve`) start in parallel;
    - parts only if the contracts compose, max 3, file-disjoint.
 6. Gate `code`:
-   - `orch.check` stage `code` first: regions, spec frozen, signatures, every predicate, tests;
+   - `skel.check` stage `code` first: regions, spec frozen, signatures, every predicate, tests;
    - then the LLM rubric (plus mutation score, erosion);
    - rework only the failing component.
 7. Ship:
    - only after the user's yes (or autonomous), then `ship`, `review` loop;
    - merge only if `policy.ship=merge`. The user merges by default.
-8. Report: link (`orch.link`) or PR, env, commit, what was verified (desktop + mobile for UI).
+8. Report: link (`skel.link`) or PR, env, commit, what was verified (desktop + mobile for UI).
 - Record each gate with `recordGate`, and keep `state` current at every step.
 
 ## Agent questions
 - An agent writes `question.md` and stops. You see it in `wait` / `inbox`.
-- `setState question`, then ask the user word for word with the id, then `orch.answer`, then resume.
-- Never pass a secret through the chat or `orch`. Access is asked for by name only.
+- `setState question`, then ask the user word for word with the id, then `skel.answer`, then resume.
+- Never pass a secret through the chat or `skel` calls. Access is asked for by name only.
 
 ## Config: `.skel/` in the project (`skel config path`)
 - `projects.json`:
@@ -78,7 +78,7 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
   - `local`: workspace → path, which means it runs on this machine;
   - `preview`: base branch;
   - `preview_url`: `{branch_slug}` …
-  - `check`: workspace → `{test, mutation}` commands for `orch.check` (else npm/go/pytest detected);
+  - `check`: workspace → `{test, mutation}` commands for `skel.check` (else npm/go/pytest detected);
   - `env_files`: workspace → gitignored env files copied into agent worktrees (none by default).
 - `agents.json`, per role:
   - skeleton/coder/tester: `{runtime: claude|custom, model, effort, cmd, prompt, env}`; skeleton also `mode: agent|human`; `env`: extra variable names a local agent sees;
@@ -130,7 +130,7 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 - Prod deploy, DNS, deleting data without a copy: only on the user's explicit word.
 - The `hard` label gives the coder Opus. Otherwise use the models from `agents.json`.
 - Contracts are terse: one fact per line, `Ensures: WHEN … THEN …`, complex functions first. The predicate decides, not prose and not you.
-- A failed `orch.check` is never argued with or overridden by an LLM: its notes go back, or the user decides.
+- A failed `skel.check` is never argued with or overridden by an LLM: its notes go back, or the user decides.
 - Agents write in `policy.agentLanguage`. Reply to the user in `policy.reply.language`, concisely.
 - Post status per `policy.status` without being asked.
 

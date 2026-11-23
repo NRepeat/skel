@@ -1,9 +1,9 @@
 # The tester
 
-An independent agent, `<ID>-tests`, started with `orch.tests` together with the coder. A coder testing
+An independent agent, `<ID>-tests`, started with `skel.tests` together with the coder. A coder testing
 its own code tests what it wrote, not what was asked; so the tests come from the contract only.
 
-## Rules (orch.ts `testsRule` sends them to the agent)
+## Rules (api.ts `testsRule` sends them to the agent)
 
 - **Contract only.** Sources: the issue's acceptance criteria, every Ensures and @throws in `spec/`,
   every rule in `spec/INVARIANTS.md`. It never looks at `agent/<ID>`, `~/agents/<ID>` or any other
@@ -28,16 +28,16 @@ its own code tests what it wrote, not what was asked; so the tests come from the
 - `## Coverage`: one line per test, name -> the criterion, Ensures, @throws or invariant it proves.
 - `## Verification`: the red-run command, N of N failed, one line per failure (expected vs received).
 
-## How it is judged (skel-runner, before `orch.testsReady`)
+## How it is judged (skel-runner, before `skel.testsReady`)
 
 1. Only test files committed.
 2. Every stub has at least one test of its own; every test maps to a contract line.
 3. The red run exists and every failure is an assertion.
-Failing any: `orch.rework({ id: '<ID>-tests', notes })`, at most 2 rounds.
+Failing any: `skel.rework({ id: '<ID>-tests', notes })`, at most 2 rounds.
 
 ## After it passes
 
-`orch.testsReady` tells the coder to merge `agent/<ID>-tests` and make it green without touching those
+`skel.testsReady` tells the coder to merge `agent/<ID>-tests` and make it green without touching those
 files (`git diff --name-only --diff-filter=MDR agent/<ID>-tests -- <files>` prints nothing). If the
 coder thinks a test is wrong, it asks the user through `question.md`; the user decides.
 

@@ -5,14 +5,14 @@ It proposes; it never changes code or the map. Snippets run as in `task.md`.
 
 ## 1. No map yet
 
-`orch.config().architecture` is null: say so in one line and offer `/skel:setup`'s architecture step
+`skel.config().architecture` is null: say so in one line and offer `/skel:setup`'s architecture step
 (it proposes a map from the tree; the user confirms). Stop.
 
 ## 2. Run it
 
 ```js
 const workspace = '<ws>'   // Coder: also repo: '<the clone folder>'
-const r = await orch.arch({ workspace })
+const r = await skel.arch({ workspace })
 return { commit: r.commit, preset: r.preset, edgeSource: r.edgeSource, modules: r.modules, edges: r.edges, cycles: r.cycles,
   counts: r.counts, violations: Object.fromEntries(Object.entries(r.violations).map(([k, v]) => [k, v.slice(0, 5)])), trend: r.trend }
 ```

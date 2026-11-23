@@ -1,6 +1,6 @@
 # Workflow: gate
 
-First the mechanical check (`orch.check`, skeleton and code stages), then `skel-critic` and `skel-gate`
+First the mechanical check (`skel.check`, skeleton and code stages), then `skel-critic` and `skel-gate`
 in parallel on one artifact; the method is `~/.claude/skel/references/gates.md`. Inputs: STAGE
 (`prompt` | `skeleton` | `code`), ID, the artifact. Snippets run as in `task.md`.
 
@@ -11,15 +11,15 @@ New logic only: a small fix has no skeleton to check against, so it starts at st
 ```js
 const id = '<ID>', workspace = '<ws>', stage = '<skeleton | code>'
 const agent = stage === 'skeleton' ? `${id}-skeleton` : id
-const r = await orch.check({ workspace, id, stage })
-if (!r.passed && !r.exhausted.length) await orch.rework({ workspace, id: agent, notes: r.notes })
+const r = await skel.check({ workspace, id, stage })
+if (!r.passed && !r.exhausted.length) await skel.rework({ workspace, id: agent, notes: r.notes })
 return { passed: r.passed, failures: r.failures, warnings: r.warnings, exhausted: r.exhausted, attempts: r.attempts, skipped: r.skipped }
 ```
 
 - `passed`: go to step 1. Show the user the one-line result (`checked` components, `skipped`, the
   number of `warnings`). Warnings never fail the check; they go to skel-gate (step 2), which judges them.
 - Failed, not exhausted: the snippet already sent the exact failures back to that agent (only the
-  failing components, with rule and counterexample). `orch.wait` it (9-minute calls), then this step
+  failing components, with rule and counterexample). `skel.wait` it (9-minute calls), then this step
   again. No LLM judges a failed check, and it is not a gate round.
 - `exhausted` (a component failed `policy.checkAttempts` times): stop and bring the failures to the user
   word for word; they decide: fix the contract (a skeleton change), accept, or drop.
@@ -28,7 +28,7 @@ return { passed: r.passed, failures: r.failures, warnings: r.warnings, exhausted
 
 ```js
 const id = '<ID>', stage = '<prompt | skeleton | code>'
-const [s, cfg] = await Promise.all([orch.state({ id }), orch.config()])
+const [s, cfg] = await Promise.all([skel.state({ id }), skel.config()])
 return { round: (s.rounds?.[stage] ?? 0) + 1, critic: cfg.agents.critic.enabled, gate: cfg.agents.gate.enabled,
   workspace: s.workspace, decisions: s.decisions ?? [], parts: s.parts ?? null, prompt: s.prompt }
 ```
@@ -51,7 +51,7 @@ return { round: (s.rounds?.[stage] ?? 0) + 1, critic: cfg.agents.critic.enabled,
   - ARTIFACT: the prompt text (`prompt`), or WORKSPACE + ID (`skeleton`, `code`); it reads them through
     `skel code --read`;
   - PARTS: the planned split (`skeleton`, optional);
-  - CHECK: "orch.check passed" with its `checked` list (`skeleton`, `code`): it does not re-score those;
+  - CHECK: "skel.check passed" with its `checked` list (`skeleton`, `code`): it does not re-score those;
     and its `warnings` word for word (signature and architecture rules a script flagged but cannot
     decide: F-split, F-name, F-primitive, F-iface1, F-dup, P-variants, A6): it scores each as real or not.
 
@@ -61,12 +61,12 @@ Take CRITIC from `VERDICT:` of skel-critic (GO for a skipped one), GATE from `VE
 (PASS for a skipped one), and the rubric scores as `{ item: 0..2 }`.
 
 ```js
-const r = await orch.recordGate({ id: '<ID>', stage: '<stage>', round: <round>, critic: '<GO | ASK_USER | REVISE>',
+const r = await skel.recordGate({ id: '<ID>', stage: '<stage>', round: <round>, critic: '<GO | ASK_USER | REVISE>',
   gate: '<PASS | REWORK>', scores: { /* Fit: 2, Contracts: 1, … */ }, notes: `<NOTES FOR REWORK, or the critic's lines, or "disabled">` })
 return r
 ```
 
-For STAGE `skeleton`, also keep the gate's SEAMS: `orch.state({ id, set: { seams: [...] } })` (an array
+For STAGE `skeleton`, also keep the gate's SEAMS: `skel.state({ id, set: { seams: [...] } })` (an array
 replaces the old one).
 
 ## 4. Decide

@@ -1,6 +1,6 @@
 # Models and effort
 
-`agents.json` decides (`orch.config().agents`, `skel config set agents.<role>.model <m>`). Defaults:
+`agents.json` decides (`skel.config().agents`, `skel config set agents.<role>.model <m>`). Defaults:
 
 | Role | Model | Effort | Why |
 |---|---|---|---|
@@ -11,9 +11,9 @@
 | skel-critic, skel-gate | Sonnet | | |
 | reviewer (PR) | Opus | | |
 
-- The `hard` label on an issue moves the **coder** to Opus (`model: 'opus'` on `orch.approve` or
-  `orch.run`); never the tester.
-- Do not pass a model to `orch.skeleton`, `orch.tests` or `orch.part` unless the user asked: the role's
+- The `hard` label on an issue moves the **coder** to Opus (`model: 'opus'` on `skel.approve` or
+  `skel.run`); never the tester.
+- Do not pass a model to `skel.skeleton`, `skel.tests` or `skel.part` unless the user asked: the role's
   model applies.
 - `effort`: low | medium | high | xhigh | max, per role.
 - `runtime: custom` plugs any CLI agent in with `cmd` containing `{prompt_file}`.

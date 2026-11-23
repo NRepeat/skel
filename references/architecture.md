@@ -86,7 +86,7 @@ keeps it as the authority.
 
 ## The report (`/skel:arch`)
 
-`orch.arch({ workspace })` (`workflows/arch.md`): per module files, lines, functions and erosion (the share of
+`skel.arch({ workspace })` (`workflows/arch.md`): per module files, lines, functions and erosion (the share of
 cyclomatic complexity in functions over CC 10, approximated from decision points); the module edges (plus
 codegraph's resolved imports when the repo has an index), cycles, A4 leaks, A1 deep imports, every rule's
 count; and the trend against the last report (`.skel/arch/last.json`). The report proposes; decisions about

@@ -3,7 +3,7 @@
 A gate is `skel-critic` and `skel-gate`, run in parallel, at three points. It passes only when the
 critic says GO and the gate says PASS. Otherwise the notes go back, at most 2 rework rounds (gate
 rounds 1, 2, 3), and then the work goes to the user with the notes. Every round is recorded with
-`orch.recordGate`; the procedure is `~/.claude/skel/workflows/gate.md`.
+`skel.recordGate`; the procedure is `~/.claude/skel/workflows/gate.md`.
 
 ## Agent GPA: three stages, judged separately
 
@@ -27,7 +27,7 @@ a reference-free judge with a rubric backed by evidence.
 
 An informal judge helps only when its error rate ε is far below the agent's failure rate; vague
 contracts let violations through however good the judge. So at the skeleton and code gates:
-1. **`orch.check`** (skel-check in the agent's worktree, `contracts.md` lists what it verifies): the
+1. **`skel.check`** (skel-check in the agent's worktree, `contracts.md` lists what it verifies): the
    executable contracts and the structure, checked by a script. Any failure goes straight back to the
    agent with the exact rule and counterexample, no LLM involved, like ai-functions `post_conditions`:
    the failing component only, up to `policy.checkAttempts` (default 3) failed checks per component,
@@ -42,7 +42,7 @@ contracts let violations through however good the judge. So at the skeleton and 
 
 Retrying the whole program costs the product of the failure odds; retrying one component costs their
 sum. So every rework note names its component (file and function, or stub, or the tester's file), and
-the rework touches only those. orch.check writes such notes itself (`notes`). For the LLM notes:
+the rework touches only those. skel.check writes such notes itself (`notes`). For the LLM notes:
 - a note on the tester's tests -> skel-runner PHASE `tests-rework`;
 - a note on the code -> PHASE `rework`;
 - a note on a stub or invariant -> PHASE `skeleton-rework` (before approval) or, after approval, the
@@ -59,14 +59,14 @@ the rework touches only those. orch.check writes such notes itself (`notes`). Fo
 
 ## Tracking ε (how good the gate is)
 
-Each round is a line in `<SKEL_HOME>/tasks/<id>/gates.jsonl` (`orch.recordGate`). An **escape** is a
+Each round is a line in `<SKEL_HOME>/tasks/<id>/gates.jsonl` (`skel.recordGate`). An **escape** is a
 PASS that a later stage contradicts: the PR reviewer returns CHANGES on code the code gate passed, the
 user sends back a skeleton the skeleton gate passed, or the user rejects a prompt the prompt gate
 passed. Record it at once:
 
 ```js
-const s = await orch.state({ id })
-await orch.state({ id, set: { escapes: { code: (s.escapes?.code ?? 0) + 1 } } })
+const s = await skel.state({ id })
+await skel.state({ id, set: { escapes: { code: (s.escapes?.code ?? 0) + 1 } } })
 ```
 
 ε per stage ≈ escapes / passes over the project's tasks. When ε at a stage is not well below the

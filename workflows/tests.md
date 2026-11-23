@@ -11,26 +11,26 @@ This workflow is what the orchestrator checks and the rework path for the tests.
 When the state has `seams`, pass them to skel-runner as SEAMS; it appends them to the tester's TASK
 under "Seams", and the tester writes end-to-end tests for them.
 
-## 2. What skel-runner checks before `orch.testsReady`
+## 2. What skel-runner checks before `skel.testsReady`
 
 1. Only test files committed (no source, spec/, config, or existing test).
 2. `## Coverage` maps every test to a criterion, Ensures, @throws or invariant; every stub has a test.
 3. `## Verification` shows the red run: N of N failed, each on an assertion.
-Failing: `orch.rework({ id: '<ID>-tests' })` with the notes, at most 2 rounds, then it reports.
+Failing: `skel.rework({ id: '<ID>-tests' })` with the notes, at most 2 rounds, then it reports.
 
 ## 3. Look at it yourself (read only)
 
 ```js
 const id = '<ID>', workspace = '<ws>'
 const t = `${id}-tests`
-const [sum, diff] = await Promise.all([orch.summary({ workspace, id: t }), orch.diff({ workspace, id: t })])
+const [sum, diff] = await Promise.all([skel.summary({ workspace, id: t }), skel.diff({ workspace, id: t })])
 return { stat: diff.stat, summary: sum.summary }
 ```
 
 ## 4. Rework of the tests
 
 A code gate note that names a tester file goes back as Agent **skel-runner**, PHASE `tests-rework`,
-NOTES = those notes only. After it passes, skel-runner sends `orch.testsReady` to the coder again.
+NOTES = those notes only. After it passes, skel-runner sends `skel.testsReady` to the coder again.
 
 ## 5. A test the coder thinks is wrong
 

@@ -21,14 +21,14 @@ For each: one question with 2–4 options, recommendation first; apply the answe
      `~/.agents/<ws>`, with the user's own Claude Code login, MCP servers and settings, and NOT isolated
      from the user's account (Keychain, ~/.ssh). A cloned project's `.skel/` values for the security keys
      count only after the user runs `skel trust`; `skel doctor` says what is ignored. The user watches
-     the code in their editor (`orch.open` gives `zed <path>`). Never fall back to writing code yourself.
+     the code in their editor (`skel.open` gives `zed <path>`). Never fall back to writing code yourself.
    - Both can be mixed.
    - **Where the user watches the agents' code.** Ask, then check it for every mapped workspace
      (`skel doctor` does):
      - **Delta** (one thread per agent, with a Changes pane): the repo needs `.delta/settings.json`,
        and Delta signed in inside the workspace. Not signed in: the user runs
        `coder ssh <ws> -t -- ~/.local/bin/delta auth login` (interactive; never do it for them).
-     - **Editor over SSH** (Zed, VS Code, Cursor; `orch.open` gives the link): `coder config-ssh` once.
+     - **Editor over SSH** (Zed, VS Code, Cursor; `skel.open` gives the link): `coder config-ssh` once.
        A committed skeleton shows no pending changes in an editor, so point the user at spec/.
 2. **Projects.** Map each project to a workspace and repo (`projects.projects`, `projects.repos`).
    Propose it from `coder list` and each workspace's git remote; the user confirms.
@@ -65,7 +65,7 @@ For each: one question with 2–4 options, recommendation first; apply the answe
    Then offer `/skel:arch` for the first report.
 8. **Workspaces.** `skel workspace setup <ws>` for each mapped Coder workspace that lacks `agent-run`
    or `skel-check` (re-run it after a skel update: it installs the checker). Optional per workspace:
-   the test and mutation commands `orch.check` runs (`skel config set projects.check.<ws>.test
+   the test and mutation commands `skel.check` runs (`skel config set projects.check.<ws>.test
    '"npm test"'`, `.mutation '"npx stryker run"'`); without them it detects npm/go/pytest.
 9. **Repo rules (optional).** Offer to draft `SKEL.md` for a repo (conventions, commands,
    verification). It goes in through a normal task (`task.md`), not by you editing the repo.

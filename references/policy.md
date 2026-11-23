@@ -1,4 +1,4 @@
-# Policy (`orch.config().policy`) and the user's yes points
+# Policy (`skel.config().policy`) and the user's yes points
 
 ## Reply
 
@@ -17,28 +17,28 @@ Post one line per running agent (role, phase, last result) without being asked:
 
 What the user's go covers:
 - `pr`: open the PR and stop. The user merges.
-- `merge`: once the code gate passes and the user said go, `orch.mergePr`.
+- `merge`: once the code gate passes and the user said go, `skel.mergePr`.
 - Production deploys, DNS and deleting data without a copy need the user's explicit word, whatever the
   policy says.
 
 ## Sandbox
 
 Where `skel code` runs the JavaScript (`skel doctor` prints the active mode and, for auto, why):
-- `auto` (default): `docker` when Docker runs and the `orch-sandbox` image is built, else `deno`,
+- `auto` (default): `docker` when Docker runs and the `skel-sandbox` image is built, else `deno`,
   else `skel code` fails and says how to fix it.
 - `docker`: a container with no network, a read-only root, no capabilities, capped pids and memory,
   running Deno with no permissions.
 - `deno`: the same Deno on this machine, with no `--allow-*` flag and no remote or npm imports. No
   Docker needed; skel brings Deno as the npm package `deno`.
-- `off`: `node:vm` inside skel, with only `orch` and `console`; no `process`, `require` or `import`.
+- `off`: `node:vm` inside skel, with only `skel` and `console`; no `process`, `require` or `import`.
   **Not a security boundary**: code can reach the skel process through the objects it is handed.
-  With `off` the one-door rule rests on trusting the model, so keep to `orch` as if it were enforced.
+  With `off` the one-door rule rests on trusting the model, so keep to `skel` as if it were enforced.
 
 Change it with `skel config set policy.sandbox <mode>`, and only on the user's word.
 
 ## Mechanical check
 
-`checkAttempts` (default 3, 1..10): how many times `orch.check` may fail on one component before it
+`checkAttempts` (default 3, 1..10): how many times `skel.check` may fail on one component before it
 stops going back to the agent and comes to the user (`exhausted`), like ai-functions `max_attempts`.
 The commands it runs per workspace: `projects.check.<workspace>.test` (else `npm test`, `go test ./...`
 or pytest, detected) and `.mutation` (none by default).
@@ -57,7 +57,7 @@ runtime, Coder agents from `/etc/agent-mcp.json` (`skel workspace setup`), F-dup
 ## Who writes the skeleton
 
 `agents.skeleton.mode`: `agent` (default) or `human`, set by `skel install --skeleton`, `/skel:setup` or
-`skel config set`. One task overrides it with `orch.state({ id, set: { skeletonMode } })` when the user
+`skel config set`. One task overrides it with `skel.state({ id, set: { skeletonMode } })` when the user
 says "I'll write the skeleton" (or "you design it").
 
 ## Roles
@@ -75,11 +75,11 @@ Merging is the user's, unless `ship: merge` and the user said go.
 
 **Autonomous mode** is on only when the user says so, for a task or for the session. A passed gate then
 replaces the yes at points 1 and 2, and the PR opens by itself. The merge is never automatic. Record it:
-`orch.state({ id, set: { autonomous: true } })`.
+`skel.state({ id, set: { autonomous: true } })`.
 
 ## Tracker
 
-`orch.setState({ id, step })` with step start | prompt | skeleton | coding | question | review |
+`skel.setState({ id, step })` with step start | prompt | skeleton | coding | question | review |
 dropped; tracker.json maps them to state names. Status changes only: no comments, through any tool
 (trackers mirror comments to clients). With `tracker.adapter` `none`, skip setState.
 Everything beyond the status (summary, verification, review) goes into the PR.
@@ -87,10 +87,10 @@ Everything beyond the status (summary, verification, review) goes into the PR.
 ## Delivery report
 
 Every finished task ends with the report in `~/.claude/skel/templates/delivery-report.md`: the link
-(`orch.link`, else the PR), the environment and the commit, what was verified and how (desktop and
+(`skel.link`, else the PR), the environment and the commit, what was verified and how (desktop and
 mobile for UI), the gate verdicts and rounds.
 
 ## Secrets
 
-Never ask for, write or pass a secret value: not in the thread, not in `orch` calls, not in prompts or
+Never ask for, write or pass a secret value: not in the thread, not in `skel` calls, not in prompts or
 answers. An agent asks for access by name; granting it happens outside skel.

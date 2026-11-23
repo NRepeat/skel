@@ -9,21 +9,21 @@ approves it; it is frozen. The format is `~/.claude/skel/references/contracts.md
 
 ```js
 const id = '<ID>'
-const cfg = await orch.config()
-if (cfg.tracker.adapter !== 'none') await orch.setState({ id, step: 'skeleton' })
-return await orch.state({ id, set: { phase: 'skeleton', runner: 'skeleton', agents: [`${id}-skeleton`] } })
+const cfg = await skel.config()
+if (cfg.tracker.adapter !== 'none') await skel.setState({ id, step: 'skeleton' })
+return await skel.state({ id, set: { phase: 'skeleton', runner: 'skeleton', agents: [`${id}-skeleton`] } })
 ```
 
 ## 2. Who writes it: agent or human mode
 
 ```js
 const id = '<ID>'
-const [s, cfg] = await Promise.all([orch.state({ id }), orch.config()])
-return { mode: s.skeletonMode ?? cfg.agents.skeleton.mode, pseudo: await orch.pseudo({ id }) }
+const [s, cfg] = await Promise.all([skel.state({ id }), skel.config()])
+return { mode: s.skeletonMode ?? cfg.agents.skeleton.mode, pseudo: await skel.pseudo({ id }) }
 ```
 
 - `agent`: step 3.
-- `human` (the config, or the user said "I'll write the skeleton": `orch.state({ id, set: { skeletonMode:
+- `human` (the config, or the user said "I'll write the skeleton": `skel.state({ id, set: { skeletonMode:
   'human' } })`; "you design it" sets `'agent'`):
   1. **Collect.** Ask the user to describe the functions in any form: pseudocode with
      `@requires/@ensures/@raises` (`~/.claude/skel/templates/skeleton.pseudo.md`), a typed signature with a
@@ -35,7 +35,7 @@ return { mode: s.skeletonMode ?? cfg.agents.skeleton.mode, pseudo: await orch.ps
      <Error> WHEN …`. Keep the user's names and wording; add nothing they did not say. Mark every guess on
      its own line, `# ? assumed: <what and why>` (a name you picked, a type, an error you inferred). Show
      the draft and ask them to edit or approve it.
-  3. **Approve.** Only the version the user approved is saved: `orch.pseudo({ id, text })`, word for word
+  3. **Approve.** Only the version the user approved is saved: `skel.pseudo({ id, text })`, word for word
      (their edits included, `# ?` lines removed or kept as they say). Never edit it afterwards.
   4. **Formalize.** Step 3 starts the agent with that description. When it has a gap (no checkable
      guarantee, a vague one, an unnamed error, a function without a signature) or breaks a design rule
@@ -43,9 +43,9 @@ return { mode: s.skeletonMode ?? cfg.agents.skeleton.mode, pseudo: await orch.ps
      it stops with a question listing numbered additions, e.g. `applyCode: add "@ensures WHEN qty is 0
      THEN total 0"?`. Show them to the user as they are; each one accepted, changed or rejected. Append
      only the accepted lines to the description (the user's words, under the function they belong to),
-     save it with `orch.pseudo({ id, text })`, and send the agent `orch.answer` with the accepted
+     save it with `skel.pseudo({ id, text })`, and send the agent `skel.answer` with the accepted
      description in full. Then wait again.
-  5. **Check 1:1.** orch.check (step 4) compares spec/ with the accepted description: names, arity, types
+  5. **Check 1:1.** skel.check (step 4) compares spec/ with the accepted description: names, arity, types
      where given, the number of @requires/@ensures, the error names. The user still approves (step 5).
 
 ## 3. Start it and wait
@@ -67,8 +67,8 @@ component is `exhausted`. Then:
 ```js
 const id = '<ID>', workspace = '<ws>'
 const sk = `${id}-skeleton`
-const [diff, sum, open, threads] = await Promise.all([orch.diff({ workspace, id: sk }), orch.summary({ workspace, id: sk }),
-  orch.open({ workspace, id: sk }), orch.threads({ limit: 10 }).catch(() => [])])
+const [diff, sum, open, threads] = await Promise.all([skel.diff({ workspace, id: sk }), skel.summary({ workspace, id: sk }),
+  skel.open({ workspace, id: sk }), skel.threads({ limit: 10 }).catch(() => [])])
 const patch = diff.patch.split(/^(?=diff --git )/m).filter((h) => / b\/spec\//.test(h)).join('')
 return { stat: diff.stat, patch, overview: sum.summary, open, thread: threads.find((t) => t.name?.includes(sk)) ?? null }
 ```
@@ -85,25 +85,25 @@ return { stat: diff.stat, patch, overview: sum.summary, open, thread: threads.fi
 
 - Edits from the user, or gate notes: Agent **skel-runner**, PHASE `skeleton-rework`, NOTES = the edits;
   then step 4 again. In human mode an edit to a function's description goes into the description first
-  (`orch.pseudo`), so the 1:1 check follows it. A skeleton the user sends back after the gate passed is an escape (`gates.md`).
+  (`skel.pseudo`), so the 1:1 check follows it. A skeleton the user sends back after the gate passed is an escape (`gates.md`).
 - Yes (or `autonomous` and the gate passed):
 
 ```js
 const id = '<ID>', workspace = '<ws>'
 // The hard gate: pins the skeleton commit the user said yes to. Call it ONLY after that yes (or autonomous).
-await orch.approval({ workspace, id, stage: 'skeleton', by: '<user | autonomous>' })
-return await orch.state({ id, set: { parts: <[{ part, files }] or null> } })
+await skel.approval({ workspace, id, stage: 'skeleton', by: '<user | autonomous>' })
+return await skel.state({ id, set: { parts: <[{ part, files }] or null> } })
 ```
 
 Parts only when the gate scored Composability 2 and listed no SEAMS (`branches.md`).
 
 Exit: `approvals.skeleton` recorded with the commit; from here the skeleton is frozen at it. `approve`,
-`part`, `tests` and `skeletonUpdated` refuse without it, and `orch.check` reports any later skeleton commit
+`part`, `tests` and `skeletonUpdated` refuse without it, and `skel.check` reports any later skeleton commit
 as `skeleton-moved`.
 
 ## Later: the user changed the approved skeleton
 
-They edit it in the skeleton's thread and commit there. Run `orch.check` stage `skeleton` on it, show the
-diff, and on their yes record `orch.approval({ workspace, id, stage: 'skeleton' })` again (the new commit).
-Then Agent **skel-runner**, PHASE `skeleton-updated`; it counts as a code rework round (`orch.recordGate`
+They edit it in the skeleton's thread and commit there. Run `skel.check` stage `skeleton` on it, show the
+diff, and on their yes record `skel.approval({ workspace, id, stage: 'skeleton' })` again (the new commit).
+Then Agent **skel-runner**, PHASE `skeleton-updated`; it counts as a code rework round (`skel.recordGate`
 at the next code gate).

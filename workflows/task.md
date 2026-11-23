@@ -7,26 +7,26 @@ at the user's yes points (`~/.claude/skel/references/policy.md`) unless autonomo
 Run it in Bash as `skel code <<'EOF'` … `EOF`; give a call that waits `timeout: 600000`. Replace the
 `'<ID>'`-style constants at the top; keep the rest. `skel code --types` lists the whole API. If `skel`
 is missing or `skel doctor` fails on the install, stop and ask the user to run `skel install`. Never
-call `coder`, `ssh`, `git` or orch.ts directly.
+call `coder`, `ssh`, `git` or api.ts directly.
 
-**Tracker.** Every `orch.setState` in the snippets is guarded with
+**Tracker.** Every `skel.setState` in the snippets is guarded with
 `if (cfg.tracker.adapter !== 'none')`: with no tracker, tasks come as plain text and have no state
 there. Status changes only, never comments.
 
-**State** lives in `<SKEL_HOME>/tasks/<ID>/state.json` (`orch.state`). The fields the workflows use:
+**State** lives in `<SKEL_HOME>/tasks/<ID>/state.json` (`skel.state`). The fields the workflows use:
 `phase` (start | prompt | skeleton | coding | question | review | done | dropped), `kind` (new-logic |
 small-fix), `workspace`, `repo`, `base`, `model`, `prompt` (the approved text), `decisions` (the
 user's, as quotes), `approvals` ({ prompt, skeleton, ship, drop }: { at, by: 'user' | 'autonomous', sha
-for the skeleton }, written only by `orch.approval` right after the user's yes: the hard gate), `autonomous`,
+for the skeleton }, written only by `skel.approval` right after the user's yes: the hard gate), `autonomous`,
 `runner` (the last skel-runner PHASE), `parts`, `seams`, `pr`, `link`, `rounds` and `verdicts` (from
-`orch.recordGate`), `escapes`, `skeletonMode` ('agent' | 'human', overrides the config), `checks` (from
-`orch.check`: per stage, passed and failed attempts per component).
+`skel.recordGate`), `escapes`, `skeletonMode` ('agent' | 'human', overrides the config), `checks` (from
+`skel.check`: per stage, passed and failed attempts per component).
 
 ## 0. Resume or start
 
 ```js
 const id = '<ID>'
-return await orch.state({ id })
+return await skel.state({ id })
 ```
 
 - It has a `phase`: continue at the step for it (prompt -> 3, skeleton -> 5, coding -> 6, review -> 8,
@@ -38,11 +38,11 @@ return await orch.state({ id })
 
 ```js
 const id = '<ID>'
-const cfg = await orch.config()
-const issue = cfg.tracker.adapter === 'none' ? null : await orch.issue({ id })
-if (issue) await orch.setState({ id, step: 'start' })
+const cfg = await skel.config()
+const issue = cfg.tracker.adapter === 'none' ? null : await skel.issue({ id })
+if (issue) await skel.setState({ id, step: 'start' })
 const title = issue?.title ?? '<the first line of the user\'s task text>'
-await orch.state({ id, set: { phase: 'start', title, project: issue?.project ?? null, url: issue?.url ?? null } })
+await skel.state({ id, set: { phase: 'start', title, project: issue?.project ?? null, url: issue?.url ?? null } })
 return { issue, projects: cfg.projects, repos: cfg.repos, preview: cfg.preview, local: cfg.local, agents: cfg.agents, policy: cfg.policy }
 ```
 
@@ -61,7 +61,7 @@ From `projects` (the single source of the mapping) and the issue's labels:
 
 ```js
 const id = '<ID>'
-return await orch.state({ id, set: { workspace: '<ws>', repo: '<repo or null>', base: '<base or null>', model: '<opus or null>' } })
+return await skel.state({ id, set: { workspace: '<ws>', repo: '<repo or null>', base: '<base or null>', model: '<opus or null>' } })
 ```
 
 ## 3. Prompt
@@ -75,14 +75,14 @@ change to existing code only is a **small fix**.
 
 ```js
 const id = '<ID>'
-return await orch.state({ id, set: { kind: '<new-logic | small-fix>' } })
+return await skel.state({ id, set: { kind: '<new-logic | small-fix>' } })
 ```
 
 ## 5. Skeleton (new logic only)
 
 Who writes it: `agents.skeleton.mode` (default `agent`). The user can override it for this task at any
 point before the skeleton starts: "I'll write the skeleton" / "сам опишу функции" ->
-`orch.state({ id, set: { skeletonMode: 'human' } })`; "you design it" -> `'agent'`.
+`skel.state({ id, set: { skeletonMode: 'human' } })`; "you design it" -> `'agent'`.
 
 Follow `~/.claude/skel/workflows/skeleton.md`. Exit: `approvals.skeleton` set.
 
@@ -104,7 +104,7 @@ Follow `~/.claude/skel/workflows/ship.md`. Exit: the PR is open and the review l
 
 ```js
 const id = '<ID>'
-return await orch.state({ id, set: { phase: 'done' } })
+return await skel.state({ id, set: { phase: 'done' } })
 ```
 
 Then report with `~/.claude/skel/templates/delivery-report.md`: gate verdicts, rounds used, PR link.

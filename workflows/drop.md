@@ -6,9 +6,9 @@ Snippets run as in `task.md`.
 
 ```js
 const id = '<ID>'
-const s = await orch.state({ id })
+const s = await skel.state({ id })
 const workspace = s.workspace ?? '<ws>'
-const mine = (await orch.agents({ workspace })).filter((a) => a.id === id || a.id.startsWith(`${id}-`))
+const mine = (await skel.agents({ workspace })).filter((a) => a.id === id || a.id.startsWith(`${id}-`))
 return { workspace, agents: mine.map((a) => `${a.id} ${a.status}`), pr: s.pr ?? null }
 ```
 
@@ -17,12 +17,12 @@ return { workspace, agents: mine.map((a) => `${a.id} ${a.status}`), pr: s.pr ?? 
 ```js
 const id = '<ID>', workspace = '<ws>', ids = [/* from step 1 */]
 // Throwing work away is the user's word (/skel:drop): recorded, and clean({ force }) refuses without it.
-await orch.approval({ id, stage: 'drop', by: 'user' })
+await skel.approval({ id, stage: 'drop', by: 'user' })
 const out = []
-for (const a of ids) out.push(`${a}: ${await orch.clean({ workspace, id: a, force: true }).catch((e) => e.message)}`)
-const cfg = await orch.config()
-if (cfg.tracker.adapter !== 'none') await orch.setState({ id, step: 'dropped' })
-await orch.state({ id, set: { phase: 'dropped' } })
+for (const a of ids) out.push(`${a}: ${await skel.clean({ workspace, id: a, force: true }).catch((e) => e.message)}`)
+const cfg = await skel.config()
+if (cfg.tracker.adapter !== 'none') await skel.setState({ id, step: 'dropped' })
+await skel.state({ id, set: { phase: 'dropped' } })
 return out
 ```
 

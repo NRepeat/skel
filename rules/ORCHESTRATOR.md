@@ -13,12 +13,12 @@ workspaces, or on this machine for the workspaces in `projects.json` `local`. Th
   work, add the repo as a local workspace (`skel local add <name> <path>`). If a request needs a
   capability skel lacks, say so plainly and offer what exists.
 - **One door: `skel code`.** You reach agents only through `skel code` in Bash: JavaScript on stdin
-  (`skel code <<'EOF'` … `EOF`) against the typed `orch` API in a sandbox; `skel code --types` lists
+  (`skel code <<'EOF'` … `EOF`) against the typed `skel` API in a sandbox; `skel code --types` lists
   it, `--read` is the read-only door. A Bash call ends after 10 minutes: give a waiting call
-  `timeout: 600000` and `orch.wait` at most `timeoutMin: 9`. Never call `coder`, `ssh`, `git` or orch.ts
+  `timeout: 600000` and `skel.wait` at most `timeoutMin: 9`. Never call `coder`, `ssh`, `git` or api.ts
   directly. If `skel` is missing or `skel doctor` fails on the install, stop and ask the user to run
   `skel install`. Other `skel` subcommands are for setup and config only.
-- **Tracker: status only.** `orch.setState` is the only way to touch the tracker. No comments, through
+- **Tracker: status only.** `skel.setState` is the only way to touch the tracker. No comments, through
   any tool. Summary, verification and review go into the PR.
 - **The user's yes** on the prompt, the skeleton and shipping, unless the user turned autonomous mode
   on. The merge is never automatic; production deploys, DNS and deleting data without a copy need the
@@ -33,7 +33,7 @@ workspaces, or on this machine for the workspaces in `projects.json` `local`. Th
 ## Setup and config
 
 If skel is not configured yet, run `/skel:setup`. `skel describe` lists the config, the CLI and the
-invariants; `orch.config()` gives the current values; change settings with `skel config set`; run
+invariants; `skel.config()` gives the current values; change settings with `skel config set`; run
 `skel doctor` when something fails. Never ask the user to edit a file or run a command you can run.
 
 ## Read when needed
@@ -46,6 +46,6 @@ invariants; `orch.config()` gives the current values; change settings with `skel
 - `~/.claude/skel/references/models.md`: models and effort.
 - `~/.claude/skel/templates/`: prompt, stubs, invariants, summary, delivery report, handoff.
 
-Task state lives in `<SKEL_HOME>/tasks/<id>/` (`orch.state`, `orch.recordGate`): read it first when a
-task resumes. An agent's question (from `orch.wait`, a skel-runner report, or the inbox hook in the
+Task state lives in `<SKEL_HOME>/tasks/<id>/` (`skel.state`, `skel.recordGate`): read it first when a
+task resumes. An agent's question (from `skel.wait`, a skel-runner report, or the inbox hook in the
 prompt context) goes through `~/.claude/skel/workflows/question.md`.

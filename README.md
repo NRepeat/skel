@@ -34,7 +34,7 @@ On top of the paper, skel runs three agents on three branches:
 The model describes as little as it can and writes code. Every guarantee in a stub is an executable
 predicate beside it (TypeScript `contract({ requires, ensures, throws })`, Python `@requires` /
 `@ensures` / `@raises`, Go and Rust predicate functions), and the source files come with one
-`@skel:begin/end` region per function for the coder to fill. A script, `skel-check` (`orch.check`),
+`@skel:begin/end` region per function for the coder to fill. A script, `skel-check` (`skel.check`),
 checks the skeleton and then runs every predicate on the code before any LLM judges it. A failure goes
 back to that one component with its counterexample, as `post_conditions` do in strands-labs/ai-functions.
 You can also write the skeleton yourself (human mode): describe the functions in pseudocode, a typed
@@ -74,15 +74,15 @@ was made are in **[docs/method.md](docs/method.md)**.
   └── core/ bin/ workspace/ docs/ examples/
   ```
 - **Task state in files:** `.skel/tasks/<id>/state.json` (phase, agents, prompt, approvals, rounds per
-  gate, PR, links) and `gates.jsonl` (one line per gate round), through `orch.state` and
-  `orch.recordGate`. A task resumes from its state.
+  gate, PR, links) and `gates.jsonl` (one line per gate round), through `skel.state` and
+  `skel.recordGate`. A task resumes from its state.
 - **Code Mode: `skel code`** (no MCP server; markdown and a CLI only, like GSD)
-  - The model pipes JavaScript against a typed `orch` API into `skel code`; `skel code --types` prints the API.
+  - The model pipes JavaScript against a typed `skel` API into `skel code`; `skel code --types` prints the API.
   - The code runs in a sandbox with no network, no files and no environment, picked by
     `policy.sandbox`: `docker` (a container running Deno with no permissions), `deno` (the same Deno
     on this machine, no Docker needed), `auto` (docker when its image is built, else deno; the
     default) or `off`.
-  - `off` runs the code in `node:vm` inside skel with only `orch` and `console` visible. **vm is not a
+  - `off` runs the code in `node:vm` inside skel with only `skel` and `console` visible. **vm is not a
     security boundary**: code can reach the skel process through the objects it is handed, so with
     `off` the one-door rule rests on trusting the model. Choose it only where neither Docker nor Deno
     can run.
@@ -94,7 +94,7 @@ was made are in **[docs/method.md](docs/method.md)**.
     `.skel/projects.json` maps, and only its tasks' agents once it has task state).
 - **CLI `skel`:** setup and config only (install, uninstall, init, config, sync, doctor, local,
   workspace, tracker, describe), plus `code`, the one door to the agents. Pipeline steps are not
-  subcommands; they are `orch` calls inside `skel code`.
+  subcommands; they are `skel` calls inside `skel code`.
 - **Optional:** Delta, which syncs the agents' sessions to one sidebar with one thread per agent.
 
 ## Requirements
@@ -132,7 +132,7 @@ In a terminal, `skel install` asks, one line each, Enter takes the default:
 2. **Tracker:** none (default), linear or github. For Linear it offers to store the API key in the
    macOS Keychain right away (`skel tracker key`: typed, never echoed).
 3. **Sandbox:** auto (default), docker, deno or off. It shows what it found first: Docker installed
-   or running, the `orch-sandbox` image built, Deno on PATH.
+   or running, the `skel-sandbox` image built, Deno on PATH.
 4. **Who writes the skeleton:** the skeleton agent (default), or you (human mode: you describe the
    functions, the agent formalizes them; `docs/workflow.md`, "Writing the skeleton yourself"). Any
    task can still switch.
@@ -154,11 +154,11 @@ reinstall keeps the saved defaults. The sandbox answer is also the machine's own
 `~/.skel/machine.json`: what every project gets until you trust its own value (below).
 
 `skel install` puts everything under `~/.claude` and touches no project:
-- the runtime in `~/.claude/skel/`: `BRIEF.md` (the whole system in one page for agents), the orch
+- the runtime in `~/.claude/skel/`: `BRIEF.md` (the whole system in one page for agents), the skel
   API and its sandbox (`core/`, with the npm package `deno` installed into `core/node_modules`), the
   local agent scripts (`bin/`), `workspace/`, the rules, `workflows/`, `references/`, `templates/`,
   the docs, the config examples and `defaults/`;
-- the sandbox image `orch-sandbox`, when the sandbox is auto or docker and Docker is running;
+- the sandbox image `skel-sandbox`, when the sandbox is auto or docker and Docker is running;
 - the commands in `~/.claude/commands/skel/` and the agents `skel-critic`, `skel-gate`, `skel-runner`
   in `~/.claude/agents/`. Every path in that markdown is written as `~/.claude/skel/…`; with `--local`
   the installer renders it as `.claude/skel/…`. Agents installed under the old names (`critic.md`,
@@ -175,9 +175,13 @@ already open do. `skel code` and the hook find a project's config from the folde
 in (the nearest `.skel/`); outside a skel project the hook does nothing. `skel` must be on PATH
 (step 1), since the agents call it.
 
-Earlier versions served `orch` as the MCP servers `skel` and `skel-read`. `skel install` and
-`skel uninstall` remove those registrations and their `mcp__skel__code` / `mcp__skel-read__code`
-permissions.
+Earlier versions served the API (then named `orch`) as the MCP servers `skel` and `skel-read`.
+`skel install` and `skel uninstall` remove those registrations and their `mcp__skel__code` /
+`mcp__skel-read__code` permissions. They also built the sandbox image as `orch-sandbox` and read Coder
+credentials from the Keychain items `orch-coder-url` / `orch-coder-token` (or `~/.config/orch/`): skel
+no longer reads those. Store the credentials again as `skel-coder-url` / `skel-coder-token` (or
+`~/.config/skel/url`, `token`); `skel doctor` says so when only the old ones exist, and
+`skel uninstall` lists an old `orch-sandbox` image without removing it.
 
 **Optional: keep the orchestrator off Coder.** To make `skel code` the only way the session reaches
 Coder, deny the Coder CLI in `~/.claude/settings.json` (skel does not add this for you):
@@ -254,14 +258,14 @@ Settings live in four files (and an optional fifth) in the project's `.skel/` (`
   reachable. The environment allow-list and `env_files` narrow what they are handed, not what they can
   read. Use Coder workspaces when that matters.
 - **`policy.sandbox off`** runs snippets in `node:vm` inside the `skel` process. No host object or
-  function is handed in (`orch` and `console` are built inside the context, one string-only bridge),
+  function is handed in (`skel` and `console` are built inside the context, one string-only bridge),
   but it is the same process: not a boundary against V8 bugs, an endless loop, or memory. Prefer deno
   or docker.
-- **The approvals are recorded, not proven.** `orch.approval` is the hard gate the code checks
+- **The approvals are recorded, not proven.** `skel.approval` is the hard gate the code checks
   (approve, ship, merge, drop refuse without it), but the orchestrator model is what calls it after your
   yes. It stops a skipped step, not a model that lies about your answer; for that, keep autonomous mode
   off and watch the thread.
-- **Long calls.** Every Coder or local command is cut at 15 minutes, and `orch.wait` returns after at
+- **Long calls.** Every Coder or local command is cut at 15 minutes, and `skel.wait` returns after at
   most 9 (call it again). A `check` whose project tests run longer than 15 minutes fails as a timeout;
   move the slow suite out of `projects.json check.<ws>.test`.
 - **skel-check reads code with heuristics,** not a full parser per language: stubs, regions, imports
@@ -273,7 +277,7 @@ Settings live in four files (and an optional fifth) in the project's `.skel/` (`
   reads its nonce.
 - **Platforms:** macOS and Linux. Windows is not supported (bash, dtach, `security`). The scripts keep
   to bash 3.2, macOS's own.
-- **`orch.threads`** lists Delta threads and works only where the Delta app is installed.
+- **`skel.threads`** lists Delta threads and works only where the Delta app is installed.
 
 Next:
 - built-in Codex and Gemini runtimes, and a Jira tracker;

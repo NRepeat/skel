@@ -38,7 +38,7 @@ The method lives in `references/`, one piece per file; the agent reads the one i
 | Reference | What it holds |
 |---|---|
 | [contracts.md](../references/contracts.md) | the skeleton as code under `spec/`: stubs, terse contracts (`@throws`, `Ensures: WHEN … THEN …`), `spec/INVARIANTS.md` |
-| [branches.md](../references/branches.md) | three agents on three branches, the freeze, `orch.skeletonUpdated`, parts only when contracts compose, small fixes |
+| [branches.md](../references/branches.md) | three agents on three branches, the freeze, `skel.skeletonUpdated`, parts only when contracts compose, small fixes |
 | [tester.md](../references/tester.md) | tests from the contract only, red on the stubs, local per interface, seams end to end |
 | [gates.md](../references/gates.md) | skel-critic + skel-gate, mechanical first then the LLM rubric, per-component rework, Agent GPA (goal/plan/action = prompt/skeleton/code), tracking ε |
 | [models.md](../references/models.md) | Opus for the skeleton, Sonnet for the code, effort per role |
@@ -52,7 +52,7 @@ steps fill in are in `templates/`.
 The model describes as little as it can and writes the rest as code. Each Ensures line in a stub has a
 predicate in a contract file beside it (`spec/<path>.contract.ts`, Python decorators, Go `contracts.go`,
 Rust `_contract.rs`), and the skeleton leaves each source file with one `@skel:begin/end` region per
-function, empty. `orch.check` runs skel-check in the agent's worktree: at the skeleton, the structure and
+function, empty. `skel.check` runs skel-check in the agent's worktree: at the skeleton, the structure and
 the pairing of every Ensures and error with its predicate; at the code, the regions, the frozen spec/,
 the signatures, and every predicate on the real code (fast-check / hypothesis / proptest when the repo
 has them). A failure goes back to that component with the rule and the counterexample, without an LLM,

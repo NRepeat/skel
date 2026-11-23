@@ -7,7 +7,7 @@ Write what is done, what is open and the next step, for the next session or pers
 Run the snippet of `status.md` (`skel code --read`), plus the open questions:
 
 ```js
-return await orch.inbox()
+return await skel.inbox()
 ```
 
 Add any task under `<SKEL_HOME>/tasks/` (`skel config path`) that has no agents left: read its

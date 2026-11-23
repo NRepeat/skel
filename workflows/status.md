@@ -8,14 +8,14 @@ const taskOf = async (id) => {
   const m = id.match(/^(.*)-(skeleton|tests)$/)
   if (m) return m[1]
   const p = id.match(/^(.*)-([a-z0-9]{1,8})$/)
-  if (p && (await orch.state({ id: p[1] })).phase && !(await orch.state({ id })).phase) return p[1]
+  if (p && (await skel.state({ id: p[1] })).phase && !(await skel.state({ id })).phase) return p[1]
   return id
 }
 const rows = []
-for (const w of (await orch.workspaces()).filter((w) => w.status === 'running')) {
-  for (const a of await orch.agents({ workspace: w.name }).catch(() => [])) {
+for (const w of (await skel.workspaces()).filter((w) => w.status === 'running')) {
+  for (const a of await skel.agents({ workspace: w.name }).catch(() => [])) {
     const task = await taskOf(a.id)
-    const [s, st] = await Promise.all([orch.summary({ workspace: w.name, id: a.id }).catch(() => null), orch.state({ id: task })])
+    const [s, st] = await Promise.all([skel.summary({ workspace: w.name, id: a.id }).catch(() => null), skel.state({ id: task })])
     const role = a.id === task ? 'coder' : a.id.endsWith('-skeleton') ? 'skeleton' : a.id.endsWith('-tests') ? 'tests' : 'part'
     rows.push({ workspace: w.name, task, id: a.id, role, status: s?.status ?? a.status, verified: !!s?.verified, phase: st.phase ?? null, rounds: st.rounds ?? {} })
   }

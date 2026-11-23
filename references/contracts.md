@@ -101,7 +101,7 @@ Must agree: <the functions, classes or modules involved>
 summary.md has `## Planned tests`, one line each, quoting the Ensures line or naming the error it proves.
 The tester writes the real ones (`tester.md`).
 
-## What skel-check verifies (`orch.check`)
+## What skel-check verifies (`skel.check`)
 
 - **skeleton**: only spec/ and region files changed; regions hold only the empty body; stubs have no
   bodies; the helper is the shipped one; tsc / cargo / go over spec/; every function has a contract entry
