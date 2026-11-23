@@ -36,22 +36,37 @@ was made are in **[docs/method.md](docs/method.md)**.
 
 ## What you get
 
-- **Agents**
-  - `critic`: checks every plan against your words and your earlier decisions.
-  - `gate-reviewer`: a checklist plus a 0–2 rubric, with evidence for every score.
-  - `task-runner`: drives one task through the phases.
+- **Agents** (prefixed `skel-`, like GSD's `gsd-*`, so they never clash with your own `critic.md`)
+  - `skel-critic`: checks every plan against your words and your earlier decisions.
+  - `skel-gate`: a checklist plus a 0–2 rubric, with evidence for every score.
+  - `skel-runner`: drives one task through the phases.
+- **The method as files, laid out like GSD** (thin commands load workflows; workflows name the exact
+  `skel code` snippet or agent for each step):
+  ```
+  ~/.claude/skel/
+  ├── rules/ORCHESTRATOR.md   role and hard rules; the one import in your CLAUDE.md
+  ├── workflows/              task (the whole cycle) · prompt · skeleton · tests · implement · gate
+  │                           ship · question · setup · drop · handoff · status
+  ├── references/             contracts · branches · tester · gates · models · policy
+  ├── templates/              skeleton.d.ts · skeleton.go · INVARIANTS.md · coder-prompt.md
+  │                           agent-summary.md · delivery-report.md · handoff.md
+  └── core/ bin/ workspace/ docs/ examples/
+  ```
+- **Task state in files:** `.skel/tasks/<id>/state.json` (phase, agents, prompt, approvals, rounds per
+  gate, PR, links) and `gates.jsonl` (one line per gate round), through `orch.state` and
+  `orch.recordGate`. A task resumes from its state.
 - **Code Mode: `skel code`** (no MCP server; markdown and a CLI only, like GSD)
   - The model pipes JavaScript against a typed `orch` API into `skel code`; `skel code --types` prints the API.
   - The code runs in a Docker sandbox with no network, no files and no environment.
   - Coder credentials stay in the CLI process, outside the sandbox, and are never printed.
   - `skel code --read` allows only the read-only calls, for reviewers.
-- **Task memory**
-  - Finished tasks go into sqlite-vec with local multilingual embeddings, plus keyword search.
-  - New tasks start from similar past ones.
 - **Commands**
   - `/skel:task`, `/skel:issue`, `/skel:status`, `/skel:inbox`, `/skel:ship`, `/skel:drop`, `/skel:handoff`, `/skel:config`.
-  - An inbox hook brings agents' questions into your session.
-- **CLI `skel`:** install, config, doctor, workspace setup and `code`. The orchestrator runs it too.
+  - An inbox hook brings this project's agents' questions into your session (only workspaces its
+    `.skel/projects.json` maps, and only its tasks' agents once it has task state).
+- **CLI `skel`:** setup and config only (install, uninstall, init, config, sync, doctor, local,
+  workspace, tracker, describe), plus `code`, the one door to the agents. Pipeline steps are not
+  subcommands; they are `orch` calls inside `skel code`.
 - **Optional:** Delta, which syncs the agents' sessions to one sidebar with one thread per agent.
 
 ## Requirements
@@ -82,9 +97,13 @@ claude                               # then run /skel:setup
 
 `skel install` puts everything under `~/.claude` and touches no project:
 - the runtime in `~/.claude/skel/`: the orch API and its sandbox (`core/`, no dependencies), the
-  local agent scripts (`bin/`), `workspace/`, the rules, the docs and the config examples;
+  local agent scripts (`bin/`), `workspace/`, the rules, `workflows/`, `references/`, `templates/`,
+  the docs and the config examples;
 - the sandbox image `orch-sandbox` (when Docker is there);
-- the commands in `~/.claude/commands/skel/` and the agents in `~/.claude/agents/`;
+- the commands in `~/.claude/commands/skel/` and the agents `skel-critic`, `skel-gate`, `skel-runner`
+  in `~/.claude/agents/`. Every path in that markdown is written as `~/.claude/skel/…`; with `--local`
+  the installer renders it as `.claude/skel/…`. Agents installed under the old names (`critic.md`,
+  `gate-reviewer.md`, `task-runner.md`) are removed, but only when they carry skel's mark;
 - the permission `Bash(skel *)` and the inbox hook in `~/.claude/settings.json`.
 
 It does not edit `~/.claude/CLAUDE.md`. Projects opened afterwards need no restart; only sessions
@@ -106,7 +125,7 @@ Coder, deny the Coder CLI in `~/.claude/settings.json` (skel does not add this f
 `skel code` still works: it runs `coder` from its own process, not through Claude Code's Bash tool.
 
 **Trade-off of a CLI instead of MCP:** a subagent's Bash cannot be limited per command. So the
-gate-reviewer keeping to `skel code --read` is a written rule in its prompt plus the `--read` flag,
+skel-gate keeping to `skel code --read` is a written rule in its prompt plus the `--read` flag,
 not a tool restriction as the read-only MCP server was.
 
 `skel init` writes `./.skel/{projects,agents,tracker,policy}.json` and `./.skel/prompts/`, and adds
@@ -133,8 +152,9 @@ Settings live in four files in the project's `.skel/` (`skel config path`; `SKEL
 
 ## How to work with it
 
-- [docs/method.md](docs/method.md): the method (Skeleton Coding), the three agents and branches, the
-  gates, and why each choice was made.
+- [docs/method.md](docs/method.md): the method (Skeleton Coding) as an overview, and why each choice
+  was made; the pieces are in [references/](references/).
+- [workflows/task.md](workflows/task.md): the cycle the orchestrator runs, step by step.
 - [docs/workflow.md](docs/workflow.md): a task step by step, and what you do at each step.
 - [docs/agent-guide.md](docs/agent-guide.md): the guide the orchestrator agent reads (`skel describe`).
 
@@ -147,6 +167,7 @@ Settings live in four files in the project's `.skel/` (`skel config path`; `SKEL
 - **Known limit of local:** agents load your user-level Claude Code settings, including your
   `~/.claude/CLAUDE.md` and MCP servers. Keep orchestrator-only rules in the project's CLAUDE.md, which
   is what `skel init` does.
+- **Task memory** (vector search over past tasks) was removed until its value is measured.
 
 Next:
 - built-in Codex and Gemini runtimes, and a Jira tracker;

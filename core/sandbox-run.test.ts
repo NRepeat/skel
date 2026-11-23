@@ -57,11 +57,84 @@ test('unknown methods are refused', async () => {
 
 test('the read-only door refuses every method that changes something', async () => {
   const { orch, orchRead } = await import('./orch.ts')
-  for (const m of ['run', 'skeleton', 'approve', 'skeletonUpdated', 'part', 'tests', 'testsReady', 'rework', 'feedback', 'review', 'ship', 'mergePr', 'setState', 'clean', 'wait', 'answer', 'remember']) {
+  for (const m of ['run', 'skeleton', 'approve', 'skeletonUpdated', 'part', 'tests', 'testsReady', 'rework', 'feedback', 'review', 'ship', 'mergePr', 'setState', 'clean', 'wait', 'answer', 'recordGate', 'similar', 'remember']) {
     const r = await execute(`await orch.${m}({ workspace: 'x', id: 'A-1' })`, orchRead)
     assert.match(r.output, /does not exist/, m)
   }
   assert.equal(orchRead.diff, orch.diff)
+  for (const m of ['similar', 'remember']) assert.equal(m in orch, false, `task memory is gone: ${m}`)
+  await assert.rejects(() => orchRead.state({ id: 'A-1', set: { phase: 'x' } }), /read-only door/)
+})
+
+test('task state: merged under SKEL_HOME/tasks/<id>, gates appended and counted; bad input refused', async () => {
+  const { mkdtempSync, writeFileSync, readFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { orch, orchRead } = await import('./orch.ts')
+  const d = mkdtempSync(join(tmpdir(), 'skel-state-'))
+  writeFileSync(join(d, 'projects.json'), JSON.stringify({ projects: {}, repos: {} }))
+  process.env.SKEL_HOME = d
+  try {
+    assert.deepEqual(await orch.state({ id: 'T-1' }), { id: 'T-1' })
+    await orch.state({ id: 'T-1', set: { phase: 'prompt', workspace: 'w', rounds: { prompt: 1 }, agents: ['T-1-skeleton'] } })
+    const s = await orch.state({ id: 'T-1', set: { phase: 'skeleton', rounds: { skeleton: 1 }, workspace: null, id: 'X-9' } })
+    assert.equal(s.id, 'T-1')
+    assert.equal(s.phase, 'skeleton')
+    assert.deepEqual(s.rounds, { prompt: 1, skeleton: 1 })
+    assert.equal('workspace' in s, false)
+    assert.ok(s.created && s.updated)
+    const g = await orch.recordGate({ id: 'T-1', stage: 'code', round: 2, critic: 'GO', gate: 'REWORK', scores: { Tests: 0 }, notes: 'src/a.ts parse(): no test' }) as any
+    assert.equal(g.passed, false)
+    assert.equal(g.state.rounds.code, 2)
+    assert.equal(g.state.verdicts.code.gate, 'REWORK')
+    assert.equal((await orch.recordGate({ id: 'T-1', stage: 'code', round: 3, critic: 'GO', gate: 'PASS' }) as any).passed, true)
+    const lines = readFileSync(join(d, 'tasks', 'T-1', 'gates.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    assert.deepEqual(lines.map((l) => [l.stage, l.round, l.passed]), [['code', 2, false], ['code', 3, true]])
+    assert.equal((await orchRead.state({ id: 'T-1' })).rounds.code, 3)
+    for (const [call, message] of [
+      [() => orch.state({ id: '../etc' }), /invalid id/],
+      [() => orch.state({ id: 'T-1', set: [1] }), /set must be an object/],
+      [() => orch.recordGate({ id: 'T-1', stage: 'deploy', round: 1, critic: 'GO', gate: 'PASS' }), /stage must be/],
+      [() => orch.recordGate({ id: 'T-1', stage: 'code', round: 0, critic: 'GO', gate: 'PASS' }), /round must be/],
+      [() => orch.recordGate({ id: 'T-1', stage: 'code', round: 1, critic: 'YES', gate: 'PASS' }), /critic must be/],
+      [() => orch.recordGate({ id: 'T-1', stage: 'code', round: 1, critic: 'GO', gate: 'OK' }), /gate must be/],
+      [() => orch.recordGate({ id: 'T-1', stage: 'code', round: 1, critic: 'GO', gate: 'PASS', scores: { x: 5 } }), /scores must/],
+    ] as const) await assert.rejects(call, message)
+  } finally { delete process.env.SKEL_HOME }
+})
+
+test('inbox: only questions from this project\'s workspaces, and only its tasks\' agents once it has state', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { orch } = await import('./orch.ts')
+  // A local workspace scans ~/.agents on this machine: point HOME at a scratch folder with three agents.
+  const home = mkdtempSync(join(tmpdir(), 'skel-home-'))
+  for (const id of ['A-1-skeleton', 'B-9', 'C-2']) {
+    mkdirSync(join(home, '.agents', id), { recursive: true })
+    writeFileSync(join(home, '.agents', id, 'question.md'), `kind: question\n${id}?`)
+  }
+  const d = mkdtempSync(join(tmpdir(), 'skel-inbox-'))
+  writeFileSync(join(d, 'projects.json'), JSON.stringify({ projects: {}, repos: {}, local: { 'demo-local': join(home, 'repo') } }))
+  const saved = { HOME: process.env.HOME, workspaces: orch.workspaces }
+  process.env.HOME = home
+  process.env.SKEL_HOME = d
+  // Another project's workspace is running too; it must not be scanned.
+  orch.workspaces = async () => [{ name: 'demo-local', status: 'running' }, { name: 'project-b', status: 'running' }]
+  try {
+    const ids = async () => (await orch.inbox() as any[]).map((q) => `${q.workspace}/${q.id}`).sort()
+    assert.deepEqual(await ids(), ['demo-local/A-1-skeleton', 'demo-local/B-9', 'demo-local/C-2'])
+    await orch.state({ id: 'A-1', set: { phase: 'skeleton' } })
+    await orch.state({ id: 'Z-5', set: { agents: ['C-2'] } })
+    assert.deepEqual(await ids(), ['demo-local/A-1-skeleton', 'demo-local/C-2'])
+    writeFileSync(join(d, 'projects.json'), JSON.stringify({ projects: { Other: 'project-b' }, repos: {} }))
+    orch.workspaces = async () => [{ name: 'demo-local', status: 'running' }]
+    assert.deepEqual(await ids(), [], 'a workspace this project does not map is never scanned')
+  } finally {
+    process.env.HOME = saved.HOME
+    orch.workspaces = saved.workspaces
+    delete process.env.SKEL_HOME
+  }
 })
 
 test('policy: defaults fill in, bad values are refused, merge needs ship=merge', async () => {
@@ -165,10 +238,6 @@ test('orch rejects bad input before touching Coder', async () => {
     [() => orch.approve({ workspace: ws, id: 'A-1', task: 't', parts: ['a;b'] }), /invalid id/],
     [() => orch.skeletonUpdated({ workspace: ws, id: '../x' }), /invalid id/],
     [() => orch.answer({ workspace: ws, id: 'A-1', text: ' ' }), /answer is empty/],
-    [() => orch.similar({ text: '' }), /text is empty/],
-    [() => orch.similar({ text: 'x', k: 50 }), /k must be/],
-    [() => orch.remember({ id: 'a;b' }), /invalid id/],
-    [() => orch.remember({ id: 'A-1', title: { x: 1 } }), /title must be a string/],
     [() => orch.answer({ workspace: ws, id: '../x', text: 'y' }), /invalid id/],
     [() => orch.tests({ workspace: ws, id: 'A 1', task: 't' }), /invalid id/],
     [() => orch.tests({ workspace: ws, id: 'A-1', task: ' ' }), /task is empty/],

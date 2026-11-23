@@ -1,10 +1,16 @@
 ---
 description: Show every skel agent and where each task stands
+allowed-tools: Bash(skel *)
 ---
 
-With one `skel code` call (JavaScript on stdin; `skel code --types` lists the API):
-1. Read `orch.workspaces()`.
-2. For every running workspace, read `orch.agents()`.
-3. For each agent, read `orch.summary()`.
+<objective>
+One line per agent: task, role, status, verified, phase, gate rounds; then the open questions.
+</objective>
 
-Report one line per task: id, agent role (skeleton, tests, coder), status, verified yes/no, open question yes/no. Then list the open questions from `orch.inbox()`.
+<execution_context>
+@~/.claude/skel/workflows/status.md
+</execution_context>
+
+<process>
+Follow ~/.claude/skel/workflows/status.md.
+</process>

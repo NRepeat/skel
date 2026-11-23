@@ -1,8 +1,19 @@
 ---
-description: Show the agents' open questions, and answer one
+description: Show this project's agents' open questions, and answer one
 argument-hint: [<agent id> <answer>]
+allowed-tools: Bash(skel *), Read, Agent
 ---
 
-With no arguments: list `orch.inbox()` word for word, with workspace and agent id for each question.
+<objective>
+No arguments: list the open questions word for word. With `<agent id> <answer>` ($ARGUMENTS): send the
+answer to that agent and resume its task. Never put a secret value in an answer.
+</objective>
 
-With arguments `$ARGUMENTS`: the first word is the agent id, the rest is the user's answer. Send it with `orch.answer` to the workspace that the inbox shows for that id, then resume that task as the orchestrator rules say. Never put a secret value in an answer.
+<execution_context>
+@~/.claude/skel/workflows/question.md
+</execution_context>
+
+<process>
+No arguments: ~/.claude/skel/workflows/question.md step 1. With arguments: the first word is the agent
+id, the rest the user's answer; steps 2, 4 and 5.
+</process>

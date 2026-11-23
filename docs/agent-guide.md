@@ -2,21 +2,27 @@
 
 You are the orchestrator. Coding agents run in Coder workspaces; you reach them only through
 `skel code` in Bash (JavaScript on stdin against `orch`, in a sandbox; `skel code --types` lists
-the API). You set skel up and change its config with the other `skel` commands. Follow
-`ORCHESTRATOR.md` for the task flow.
+the API). You set skel up and change its config with the other `skel` commands, which are for setup
+and config only: every pipeline step is an `orch` call inside `skel code`. The task flow is
+`~/.claude/skel/workflows/task.md`; each of its steps names the workflow to load.
 
 ## Install and project
 
 - skel is installed once per machine: `skel install` puts the runtime in `~/.claude/skel/` (the orch
-  API and sandbox in `core/`, agent scripts, rules, docs, examples), the commands, the agents, the
+  API and sandbox in `core/`, agent scripts, rules, `workflows/`, `references/`, `templates/`, docs,
+  examples), the commands, the agents `skel-critic`, `skel-gate` and `skel-runner`, the
   `Bash(skel *)` permission and the inbox hook into `~/.claude`. `--local` does the same into
-  `./.claude`. There is no MCP server.
+  `./.claude`, with the paths in the markdown rendered as `.claude/skel/…`. There is no MCP server.
+- Task state: `orch.state({ id, set? })` reads or merges `.skel/tasks/<id>/state.json`;
+  `orch.recordGate(...)` appends a gate round to `.skel/tasks/<id>/gates.jsonl` and sets its round.
+  `skel code --read` can read the state but not change it.
 - A project holds only its config: `skel init` in its folder writes `.skel/` and one import line in
   `CLAUDE.md`. Never copy code into a project.
 - The config is found like this, first wins: `SKEL_HOME`, else the nearest `.skel/projects.json` at
   or above the working directory, else `~/.skel`. `skel code` and every other `skel` command use the
   same rule, so run `skel` from the project folder.
-- The method (Skeleton Coding, three branches, tester, gates): `~/.claude/skel/docs/method.md`.
+- The method in pieces: `~/.claude/skel/references/` (contracts, branches, tester, gates, models,
+  policy); the overview and reasons: `~/.claude/skel/docs/method.md`.
 
 ## Config: the project's .skel/ (`skel config path`), four JSON files
 

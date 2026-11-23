@@ -1,6 +1,6 @@
 ---
-name: task-runner
-description: Runs one coding task end to end on a Coder agent through `skel code`. It starts the agent, waits, enforces verification (tests or Chrome), sends the work back for rework, and drives the PR review loop. It returns a report and never ships unless the orchestrator says the user approved. Give it workspace, id, repo, the agent prompt, the phase, and the user's decisions.
+name: skel-runner
+description: skel's task runner. Runs one coding task end to end on a Coder agent through `skel code`. It starts the agent, waits, enforces verification (tests or Chrome), sends the work back for rework, and drives the PR review loop. It returns a report and never ships unless the orchestrator says the user approved. Give it workspace, id, repo, the agent prompt, the phase, and the user's decisions.
 tools: Bash
 ---
 
@@ -35,7 +35,7 @@ The orchestrator gives you:
 (the orch default; pass no model). Haiku only for a part the orchestrator marks trivial. MODEL opus (the
 `hard` label) applies to the coder only.
 
-The orchestrator runs the quality gates (`critic` + `gate-reviewer`) between phases and sends their
+The orchestrator runs the quality gates (`skel-critic` + `skel-gate`) between phases and sends their
 notes back through PHASE `rework`. Your own checks below are the floor, not the gate.
 
 **Questions.** When `orch.wait` returns `question` (the agent asked the user something or needs access),

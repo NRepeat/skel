@@ -1,12 +1,17 @@
 ---
 description: Drop a task completely — its agents, branches and tracker state
 argument-hint: <task id>
+allowed-tools: Bash(skel *)
 ---
 
-The user drops task $ARGUMENTS. With `skel code` (JavaScript on stdin; `skel code --types` lists the API):
-1. Find its agents in the task's workspace with `orch.agents`: `<id>`, `<id>-skeleton`, `<id>-tests`, `<id>-<part>`.
-2. Remove each with `orch.clean({ workspace, id, force: true })`. The archive stays in the workspace.
-3. Run `orch.setState({ id, step: 'dropped' })`, unless the tracker adapter is `none`.
-4. If a PR is open, do not close it. Name it, and ask the user whether to close it.
+<objective>
+The user drops task $ARGUMENTS: remove its agents, mark it dropped, and name any open PR.
+</objective>
 
-Report what was removed, in one line per agent.
+<execution_context>
+@~/.claude/skel/workflows/drop.md
+</execution_context>
+
+<process>
+Follow ~/.claude/skel/workflows/drop.md end to end.
+</process>

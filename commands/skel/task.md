@@ -1,10 +1,21 @@
 ---
-description: Run a coding task through the skel pipeline (context, prompt gate, skeleton, tests, code, gate)
+description: Run a coding task through the skel pipeline (context, prompt gate, skeleton, tests, code, gate, ship)
 argument-hint: <issue id or task text>
+allowed-tools: Bash(skel *), Read, Glob, Grep, Agent
 ---
 
-Run this task through the pipeline in the skel orchestrator rules (`ORCHESTRATOR.md`), step by step:
+<objective>
+Run this task through the skel cycle, from the issue to the delivery report, stopping at the user's
+yes points: $ARGUMENTS
+</objective>
 
-$ARGUMENTS
+<execution_context>
+@~/.claude/skel/workflows/task.md
+@~/.claude/skel/references/policy.md
+</execution_context>
 
-Start at step 1, In Progress, and stop where the rules ask for the user's yes.
+<process>
+Follow ~/.claude/skel/workflows/task.md from step 0. It names the workflow to load at each step
+(prompt, skeleton, implement, gate, ship); read each one when you reach it, and the references it
+points to when you need them.
+</process>

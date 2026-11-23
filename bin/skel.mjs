@@ -34,7 +34,17 @@ const dry = flags.has('--dry-run')
 const localDir = resolve('.claude')
 const isLocal = flags.has('--local') || (cmd !== 'install' && existsSync(join(localDir, NAME)))
 const claudeDir = isLocal ? localDir : join(homedir(), '.claude')
-const R = join(claudeDir, NAME) // the runtime: core/, bin/, workspace/, rules/, docs/, examples/
+const R = join(claudeDir, NAME) // the runtime: core/, bin/, workspace/, rules/, workflows/, references/, templates/, docs/, examples/
+// How the markdown names the runtime, as Claude Code resolves it: ~/.claude/skel/ (global) or
+// .claude/skel/ (--local, relative to the project). The package's files say ~/.claude/skel/.
+const AT = isLocal ? `.claude/${NAME}/` : `~/.claude/${NAME}/`
+const render = (text) => text.replaceAll(`~/.claude/${NAME}/`, AT)
+/** A flat folder of markdown (and stubs) from the package, with the runtime path rendered. */
+function copyRendered(from, to) {
+  rmSync(to, { recursive: true, force: true }); mkdirSync(to, { recursive: true })
+  for (const f of readdirSync(from)) writeFileSync(join(to, f), render(readFileSync(join(from, f), 'utf8')))
+}
+const DOCS = ['workflows', 'references', 'templates'] // GSD's layout: steps, method knowledge, artifact templates
 const scope = isLocal ? 'project' : 'user'
 const nodeFlags = Number(process.versions.node.split('.')[0]) < 23 ? ['--experimental-strip-types'] : []
 /** A file of the runtime when installed, else the package's own copy. */
@@ -84,14 +94,19 @@ function init() {
   }
   const prompts = join(dir, 'prompts')
   if (!existsSync(prompts)) step(`create ${prompts}/ (optional <role>.md files add instructions to a role)`, () => mkdirSync(prompts, { recursive: true }))
-  const md = resolve('CLAUDE.md'), line = `@${isLocal ? `.claude/${NAME}` : `~/.claude/${NAME}`}/rules/ORCHESTRATOR.md`
+  const md = resolve('CLAUDE.md'), line = `@${AT}rules/ORCHESTRATOR.md`
   const cur = existsSync(md) ? readFileSync(md, 'utf8') : ''
   if (!cur.includes(line)) step(`import the rules from ./CLAUDE.md (${line})`, () => writeFileSync(md, (cur ? cur.trimEnd() + '\n\n' : '') + line + '\n'))
   console.log(`\nNext: open Claude Code here and run /${NAME}:setup.`)
 }
 
 /** A role's model and extra instructions from the config (agents.json, prompts/<role>.md). */
-const ROLE = { 'critic.md': 'critic', 'gate-reviewer.md': 'gate', 'task-runner.md': null }
+const ROLE = { 'skel-critic.md': 'critic', 'skel-gate.md': 'gate', 'skel-runner.md': null }
+// Names earlier versions installed the agents under; removed only when they carry skel's mark.
+const OLD_AGENTS = ['critic.md', 'gate-reviewer.md', 'task-runner.md']
+function dropOldAgents(dir) {
+  for (const a of OLD_AGENTS) { const p = join(dir, a); if (existsSync(p) && isOurs(p)) step(`remove ${p} (renamed to skel-*)`, () => rmSync(p)) }
+}
 function overrides(role) {
   if (!role) return {}
   const conf = readJson(join(home, 'agents.json'), {})[role] ?? {}
@@ -101,7 +116,7 @@ function overrides(role) {
 }
 /** One agent file: the package template plus a model and instructions. */
 function writeAgent(dir, file, { model, extra } = {}) {
-  let text = readFileSync(join(PKG, 'agents', file), 'utf8')
+  let text = render(readFileSync(join(PKG, 'agents', file), 'utf8'))
   if (model) text = /^model:.*$/m.test(text) ? text.replace(/^model:.*$/m, `model: ${model}`) : text.replace(/^---\n([\s\S]*?)\n---/, `---\n$1\nmodel: ${model}\n---`)
   if (extra) text += `\n## Project instructions (from the user's skel config)\n\n${extra}\n`
   text += `\n${MARK}\n`
@@ -118,6 +133,7 @@ function writeAgent(dir, file, { model, extra } = {}) {
 function sync({ project = true } = {}) {
   const installed = join(claudeDir, 'agents')
   const projectDir = project && home !== globalHome ? join(dirname(home), '.claude', 'agents') : installed
+  if (projectDir !== installed) dropOldAgents(projectDir)
   for (const file of readdirSync(join(PKG, 'agents'))) {
     const over = project ? overrides(ROLE[file]) : {}
     if (projectDir === installed) { writeAgent(installed, file, over); continue }
@@ -144,11 +160,11 @@ function install() {
   step(`workspace/, docs/, examples/ -> ${R}`, () => {
     for (const d of ['workspace', 'docs', 'examples']) { rmSync(join(R, d), { recursive: true, force: true }); cpSync(join(PKG, d), join(R, d), { recursive: true }) }
   })
-  step(`orchestrator rules -> ${R}/rules/ORCHESTRATOR.md`, () => {
-    const rules = readFileSync(join(PKG, 'rules', 'ORCHESTRATOR.md'), 'utf8').replaceAll(`~/.claude/${NAME}/`, `${R}/`)
-    mkdirSync(join(R, 'rules'), { recursive: true }); writeFileSync(join(R, 'rules', 'ORCHESTRATOR.md'), rules)
+  step(`orchestrator rules, ${DOCS.join(', ')} -> ${R} (paths as ${AT})`, () => {
+    for (const d of ['rules', ...DOCS]) copyRendered(join(PKG, d), join(R, d))
   })
-  step(`slash commands /${NAME}:* -> ${claudeDir}/commands/${NAME}`, () => cpSync(join(PKG, 'commands', NAME), join(claudeDir, 'commands', NAME), { recursive: true }))
+  step(`slash commands /${NAME}:* -> ${claudeDir}/commands/${NAME} (they load ${AT}workflows/)`, () => copyRendered(join(PKG, 'commands', NAME), join(claudeDir, 'commands', NAME)))
+  dropOldAgents(join(claudeDir, 'agents'))
   sync({ project: false })
   const hook = ['node', ...nodeFlags, join(R, 'core', 'inbox.ts'), 'hook'].join(' ')
   step(`${claudeDir}/settings.json: allow ${ALLOW.join(', ')}; inbox hook \`${hook}\``, () => {
@@ -185,7 +201,7 @@ function uninstall() {
   step(`remove ${R}, the commands, the skel agents, the permissions and the hook from ${claudeDir}`, () => {
     rmSync(R, { recursive: true, force: true })
     rmSync(join(claudeDir, 'commands', NAME), { recursive: true, force: true })
-    for (const a of readdirSync(join(PKG, 'agents'))) { const p = join(claudeDir, 'agents', a); if (existsSync(p) && isOurs(p)) rmSync(p) }
+    for (const a of [...readdirSync(join(PKG, 'agents')), ...OLD_AGENTS]) { const p = join(claudeDir, 'agents', a); if (existsSync(p) && isOurs(p)) rmSync(p) }
     const s = join(claudeDir, 'settings.json'), c = readJson(s, null)
     if (!c) return
     scrubLegacy(c)
@@ -233,6 +249,7 @@ function doctor() {
     check(`${c} on PATH`, have(c), fix)
   check(`${NAME} installed (${isLocal ? 'local' : 'global'}): ${R}/core`, existsSync(join(R, 'core', 'sandbox-run.ts')), `\`${NAME} install\``)
   check(`agent scripts in ${R}/bin`, existsSync(join(R, 'bin', 'agent-run')), `\`${NAME} install\``)
+  check(`workflows, references, templates in ${R}`, DOCS.every((d) => existsSync(join(R, d))) && existsSync(join(R, 'workflows', 'task.md')), `\`${NAME} install\``)
   check(`\`${NAME}\` on PATH (agents run \`${NAME} code\`)`, have(NAME), `\`npm link\` in the ${NAME} clone, or \`npm i -g\` the package`)
   check(`this project has .${NAME}/ (config: ${home})`, home !== globalHome, `\`${NAME} init\` in the project folder`)
   const err = existsSync(join(home, 'projects.json')) ? validate() : `no ${join(home, 'projects.json')}`
@@ -302,7 +319,7 @@ function tracker() {
 function describe() {
   const guide = readFileSync(src('docs', 'agent-guide.md'), 'utf8')
   const method = src('docs', 'method.md')
-  if (!flags.has('--json')) return console.log(`${guide}\n## The method\n\nRead ${method} once per session: Skeleton Coding, the three branches (skeleton, tester, coder), the gates, and why each choice was made.`)
+  if (!flags.has('--json')) return console.log(`${guide}\n## The method\n\nThe flow of a task: ${src('workflows', 'task.md')} (each step names the workflow to load). The method in pieces: ${src('references')}/ (contracts, branches, tester, gates, models, policy). The overview and the reasons: ${method}.`)
   const examples = Object.fromEntries(FILES.map((f) => [f, readJson(src('examples', NAME, `${f}.json`), {})]))
   console.log(JSON.stringify({ name: NAME, home, runtime: R, method, files: examples, commands: ['install', 'uninstall', 'init', 'config', 'sync', 'doctor', 'code', 'workspace setup', 'local add', 'local remove', 'tracker key', 'describe'] }, null, 2))
 }

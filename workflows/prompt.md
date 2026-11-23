@@ -1,0 +1,46 @@
+# Workflow: prompt (GPA goal)
+
+Write the coding agent's prompt, gate it, get the user's yes. Snippets run as in `task.md`.
+
+## 1. Tracker step `prompt`
+
+```js
+const id = '<ID>'
+const cfg = await orch.config()
+if (cfg.tracker.adapter !== 'none') await orch.setState({ id, step: 'prompt' })
+return await orch.state({ id, set: { phase: 'prompt' } })
+```
+
+## 2. Write it
+
+Fill `~/.claude/skel/templates/coder-prompt.md` from the issue, the mapping and the context of
+`task.md` step 1. Rules:
+- every requirement of the issue maps to a line; nothing the issue does not ask for;
+- acceptance criteria a test or a browser check can prove;
+- the files, modules and existing patterns to follow; the project decisions that apply;
+- no secrets; no open choice left to the coder.
+
+Do not add the verification, skeleton or tester rules: orch appends them to every run.
+
+```js
+const id = '<ID>'
+return await orch.state({ id, set: { prompt: `<the prompt>` } })
+```
+
+## 3. Gate `prompt`
+
+Follow `~/.claude/skel/workflows/gate.md` with STAGE `prompt`, ARTIFACT = the prompt text. On
+REWORK, rewrite only the parts the notes name, save it as in step 2, and gate again.
+
+## 4. The user's yes
+
+Show the prompt and the gate verdict. Wait for a yes (skip when `autonomous` is set and the gate
+passed). The user's corrections: apply them, save, and gate again only if they changed scope.
+
+```js
+const id = '<ID>'
+return await orch.state({ id, set: { approvals: { prompt: '<user | autonomous>' }, decisions: ['<the user\'s words that decided something>'] } })
+```
+
+Exit: `approvals.prompt` set. A prompt the user rejects after the gate passed is an escape
+(`~/.claude/skel/references/gates.md`, Tracking ε).

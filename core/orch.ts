@@ -2,7 +2,7 @@
 // methods below; the Coder URL and token stay in this process.
 import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -117,10 +117,24 @@ declare const orch: {
    */
   wait(input: { workspace: string; id: string; for?: 'agent' | 'review'; timeoutMin?: number }): Promise<{ done: boolean; status: string; question?: string }>
   /**
-   * Open questions and access requests from agents in all running workspaces (their question.md).
-   * wait() also returns early with question set when the agent asks. Relay them to the user.
+   * Open questions and access requests from THIS project's agents (their question.md): only the
+   * running workspaces mapped in its projects.json (projects, local), and once it has task state,
+   * only the agents of tasks recorded under its tasks/. wait() also returns early with question set
+   * when the agent asks. Relay them to the user.
    */
   inbox(): Promise<{ workspace: string; id: string; question: string }[]>
+  /**
+   * The task's state file, <SKEL_HOME>/tasks/<id>/state.json: phase, workspace, repo, base, agents,
+   * pr, links, rounds per gate, timestamps — whatever the workflows put there. Without set: read it
+   * ({ id } when there is none yet). With set: merge it in (objects merge key by key, null deletes a
+   * key, anything else replaces) and return the merged state.
+   */
+  state(input: { id: string; set?: Record<string, unknown> }): Promise<Record<string, any>>
+  /**
+   * Record one gate round: appends to <SKEL_HOME>/tasks/<id>/gates.jsonl and sets rounds[stage] and
+   * verdicts[stage] in the state. passed = critic GO and gate PASS.
+   */
+  recordGate(input: { id: string; stage: 'prompt' | 'skeleton' | 'code'; round: number; critic: 'GO' | 'ASK_USER' | 'REVISE'; gate: 'PASS' | 'REWORK'; scores?: Record<string, number>; notes?: string }): Promise<{ passed: boolean; round: number; state: Record<string, any> }>
   /**
    * The user's answer to an agent's open question; the live session continues with it. Then wait()
    * as usual. Never put a secret value in text: access is granted outside this API.
@@ -140,16 +154,6 @@ declare const orch: {
    * to address every item, and summary.md is cleared so wait() blocks until the new one.
    */
   rework(input: { workspace: string; id: string; notes: string }): Promise<string>
-  /**
-   * Past tasks similar to text (vector search over finished tasks, multilingual), nearest first.
-   * Use at the context step with the issue's title + description; project narrows to one Linear project.
-   */
-  similar(input: { text: string; project?: string; k?: number }): Promise<{ id: string; distance: number; title: string; project?: string; outcome?: string; summary?: string; skeleton?: string; review?: string; gates?: string }[]>
-  /**
-   * Store a task in the memory similar() searches. Call when the PR opens and again after the review
-   * loop; later calls fill in fields. The dispatcher records the outcome (merged / closed) itself.
-   */
-  remember(input: { id: string; project?: string; workspace?: string; title?: string; description?: string; prompt?: string; skeleton?: string; summary?: string; review?: string; gates?: string; outcome?: string }): Promise<{ remembered: string }>
   /** The agent's public.md: 1–3 plain sentences for the client / PM. null until written. */
   clientNote(input: { workspace: string; id: string }): Promise<string | null>
   /** Recent Delta threads on the user's Mac, newest first (agent sessions sync there). */
@@ -413,6 +417,54 @@ export function skelHome(): string {
     if (dirname(dir) === dir) return join(homedir(), '.skel')
   }
 }
+/**
+ * Task state lives in the project, beside its config: <SKEL_HOME>/tasks/<id>/{state.json,gates.jsonl}.
+ * Written here in the supervisor, never from the sandbox, and nowhere outside SKEL_HOME/tasks.
+ */
+const taskDir = (id: unknown) => join(skelHome(), 'tasks', name('id', id))
+const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+function merge(into: Record<string, any>, from: Record<string, unknown>) {
+  for (const [k, v] of Object.entries(from)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+    if (v === null) delete into[k]
+    else if (isPlain(v) && isPlain(into[k])) merge(into[k], v)
+    else into[k] = v
+  }
+  return into
+}
+async function readState(id: string): Promise<Record<string, any>> {
+  const text = await readFile(join(taskDir(id), 'state.json'), 'utf8').catch(() => null)
+  return text === null ? { id } : JSON.parse(text)
+}
+async function writeState(id: string, set: Record<string, unknown>): Promise<Record<string, any>> {
+  const dir = taskDir(id)
+  const now = new Date().toISOString()
+  const state = merge(await readState(id), set)
+  Object.assign(state, { id, created: state.created ?? now, updated: now })
+  const text = JSON.stringify(state, null, 2) + '\n'
+  if (text.length > 256 * 1024) throw new Error('state is over 256 KB: keep the prompt and ids there, not diffs or logs')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'state.json.tmp'), text)
+  await rename(join(dir, 'state.json.tmp'), join(dir, 'state.json'))
+  return state
+}
+
+/**
+ * Which agents' questions belong to this project: workspaces its projects.json maps (projects, local),
+ * and, once it has task state, only the agents of those tasks (<id>, <id>-skeleton, <id>-tests,
+ * <id>-<part>, and any id the state lists under agents).
+ */
+export async function inboxScope(): Promise<{ workspaces: Set<string>; owns: (id: string) => boolean }> {
+  const cfg = await loadConfig().catch(() => ({} as any))
+  const workspaces = new Set<string>(Object.keys(cfg.local ?? {}))
+  for (const v of Object.values(cfg.projects ?? {})) for (const w of isPlain(v) ? Object.values(v) : [v]) if (typeof w === 'string') workspaces.add(w)
+  const ids = await readdir(join(skelHome(), 'tasks')).catch(() => [] as string[])
+  if (!ids.length) return { workspaces, owns: () => true }
+  const agents = new Set<string>()
+  for (const id of ids) for (const a of (await readState(id).catch(() => ({} as any))).agents ?? []) if (typeof a === 'string') agents.add(a)
+  return { workspaces, owns: (agent) => agents.has(agent) || ids.some((id) => agent === id || agent.startsWith(`${id}-`)) }
+}
+
 /** The agent scripts (agent-run, …) for the local backend ship next to this code, once per machine. */
 const SCRIPTS = fileURLToPath(new URL('../bin', import.meta.url))
 
@@ -449,13 +501,6 @@ export async function loadConfig(): Promise<any> {
   if (!['linear', 'github', 'none'].includes(tracker.adapter)) throw new Error('tracker.adapter must be linear, github or none')
   return { ...projects, agents, tracker, policy }
 }
-
-/** Task memory (memory.py, sqlite-vec) lives in one Coder workspace, `orchestrator` unless configured. */
-const MEMORY_WS = process.env.ORCH_MEMORY_WORKSPACE ?? 'orchestrator'
-const memory = async (command: string, input: unknown) => JSON.parse(await ssh(MEMORY_WS,
-  ['env', 'HF_HUB_DISABLE_PROGRESS_BARS=1', '/home/coder/.local/share/orch-memory/venv/bin/python', '/home/coder/orch-mcp/memory.py', command],
-  JSON.stringify(input)))
-const MEMORY_FIELDS = ['project', 'workspace', 'title', 'description', 'prompt', 'skeleton', 'summary', 'review', 'gates', 'outcome']
 
 const DELTA = process.platform === 'darwin'
   ? '/Applications/Delta.app/Contents/MacOS/delta'
@@ -794,34 +839,45 @@ ${verifyRule(id)}\n`,
 
   clientNote: ({ workspace, id }) => read(workspace, `.agents/${name('id', id)}/public.md`),
 
-  async similar({ text, project, k = 5 }) {
-    if (typeof text !== 'string' || !text.trim()) throw new Error('text is empty')
-    if (project !== undefined && typeof project !== 'string') throw new Error('project must be a string')
-    if (!Number.isInteger(k) || k < 1 || k > 20) throw new Error('k must be 1..20')
-    return memory('similar', { text, project, k })
-  },
 
-  async remember(input = {}) {
-    const task: Record<string, string> = { id: name('id', input.id) }
-    for (const f of MEMORY_FIELDS) {
-      if (input[f] === undefined) continue
-      if (typeof input[f] !== 'string') throw new Error(`${f} must be a string`)
-      task[f] = input[f]
-    }
-    return memory('remember', task)
-  },
-
+  // Scoped to this project: a session in project A must not relay project B's questions.
   async inbox() {
-    const running = (await orch.workspaces() as any[]).filter((w) => w.status === 'running').map((w) => w.name)
+    const scope = await inboxScope()
+    if (!scope.workspaces.size) return []
+    const running = (await orch.workspaces() as any[]).filter((w) => w.status === 'running' && scope.workspaces.has(w.name)).map((w) => w.name)
     const scan = 'for f in ~/.agents/*/question.md; do [ -f "$f" ] && printf "\\n=== %s\\n" "$(basename "$(dirname "$f")")" && cat "$f"; done; true'
     const found = await Promise.all(running.map(async (workspace) => {
       const out = await ssh(workspace, ['sh', '-c', scan]).catch(() => '')
       return out.split(/^=== /m).slice(1).map((block) => {
         const [id, ...text] = block.split('\n')
         return { workspace, id: id.trim(), question: text.join('\n').trim() }
-      })
+      }).filter((q) => scope.owns(q.id))
     }))
     return found.flat()
+  },
+
+  async state({ id, set } = {}) {
+    name('id', id)
+    if (set === undefined) return readState(id)
+    if (!isPlain(set)) throw new Error('set must be an object')
+    return writeState(id, set)
+  },
+
+  async recordGate({ id, stage, round, critic, gate, scores, notes } = {}) {
+    name('id', id)
+    if (!['prompt', 'skeleton', 'code'].includes(stage)) throw new Error('stage must be prompt, skeleton or code')
+    if (!Number.isInteger(round) || round < 1 || round > 10) throw new Error('round must be an integer 1..10')
+    if (!['GO', 'ASK_USER', 'REVISE'].includes(critic)) throw new Error('critic must be GO, ASK_USER or REVISE')
+    if (!['PASS', 'REWORK'].includes(gate)) throw new Error('gate must be PASS or REWORK')
+    if (scores !== undefined && (!isPlain(scores) || !Object.values(scores).every((s) => typeof s === 'number' && s >= 0 && s <= 2)))
+      throw new Error('scores must map rubric items to 0..2')
+    if (notes !== undefined && typeof notes !== 'string') throw new Error('notes must be a string')
+    const passed = critic === 'GO' && gate === 'PASS'
+    const at = new Date().toISOString()
+    await mkdir(taskDir(id), { recursive: true })
+    await appendFile(join(taskDir(id), 'gates.jsonl'), JSON.stringify({ at, stage, round, critic, gate, passed, scores, notes }) + '\n')
+    const state = await writeState(id, { rounds: { [stage]: round }, verdicts: { [stage]: { critic, gate, passed, at } } })
+    return { passed, round, state }
   },
 
   async answer({ workspace, id, text }) {
@@ -857,8 +913,15 @@ ${verifyRule(id)}\n`,
 }
 
 /** The read-only door (`skel code --read`, for reviewers): these methods and nothing else. */
-const READ = ['workspaces', 'projects', 'config', 'link', 'open', 'issue', 'findIssues', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads', 'similar'] as const
-export const orchRead: typeof orch = Object.fromEntries(READ.map((m) => [m, orch[m]]))
+const READ = ['workspaces', 'projects', 'config', 'link', 'open', 'issue', 'findIssues', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads'] as const
+export const orchRead: typeof orch = {
+  ...Object.fromEntries(READ.map((m) => [m, orch[m]])),
+  // Read only: the state, never a change to it.
+  async state(input = {}) {
+    if (input.set !== undefined) throw new Error('the read-only door cannot change task state')
+    return orch.state({ id: input.id })
+  },
+}
 
 export const ORCH_READ_TYPES = `
 declare const orch: {
@@ -878,7 +941,7 @@ declare const orch: {
   clientNote(input: { workspace: string; id: string }): Promise<string | null>
   /** Recent Delta threads. */
   threads(input?: { limit?: number }): Promise<{ id: string; name: string; created: string }[]>
-  /** Past tasks similar to text (vector search), nearest first; project narrows to one Linear project. */
-  similar(input: { text: string; project?: string; k?: number }): Promise<{ id: string; distance: number; title: string; outcome?: string; summary?: string; skeleton?: string; review?: string }[]>
+  /** The task's state (phase, agents, rounds per gate, verdicts, pr, links); { id } when there is none. Read only. */
+  state(input: { id: string }): Promise<Record<string, any>>
 }
 `

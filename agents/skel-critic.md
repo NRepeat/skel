@@ -1,6 +1,6 @@
 ---
-name: critic
-description: Challenges the main agent's decision BEFORE it builds or changes anything — asks "why did you decide this?", checks the user actually asked for it, looks for a simpler path. Give it the user's exact words and the plan with its reasons. Read-only; never edits.
+name: skel-critic
+description: skel's critic. Challenges the main agent's decision BEFORE it builds or changes anything — asks "why did you decide this?", checks the user actually asked for it, looks for a simpler path. Give it the user's exact words and the plan with its reasons. Read-only; never edits.
 tools: Read, Grep, Glob
 model: sonnet
 ---

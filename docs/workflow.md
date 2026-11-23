@@ -35,19 +35,20 @@ prompt, the skeleton, and shipping the PR.
 5. **Prepare each workspace once.** A Coder workspace needs a clone of its repo in `~`, Claude Code
    and `gh` (both logged in); then run `skel workspace setup <workspace>`. A repo on this machine:
    `skel local add <name> <path>` (installs dtach and gh if missing).
-6. **Optional: task memory.** It lives in a workspace named `orchestrator` (override with
-   `ORCH_MEMORY_WORKSPACE`) and needs `fastembed` and `sqlite-vec`. Without it the orchestrator
-   skips the "similar past tasks" step.
-7. Run `skel doctor`. Every line should say ok.
+6. Run `skel doctor`. Every line should say ok.
 
 ## 2. A task, step by step
 
-Start with `/skel:task <issue id or plain description>`.
+Start with `/skel:task <issue id or plain description>`. The command loads
+`~/.claude/skel/workflows/task.md`, which runs the steps below and loads one workflow per step
+(`prompt.md`, `skeleton.md`, `implement.md` with `tests.md`, `gate.md`, `ship.md`). Each step is
+recorded in `.skel/tasks/<ID>/state.json`, and every gate round in `gates.jsonl`, so `/skel:task <ID>`
+on a running task resumes where it stopped.
 
 | Step | What happens | What you do |
 |---|---|---|
-| Context | The orchestrator reads the issue, finds similar past tasks and the project's decisions. | Nothing. |
-| Prompt | It writes the coder's prompt. `critic` checks it against your words, `gate-reviewer` scores it. | Read it, then say **yes** or correct it. |
+| Context | The orchestrator reads the issue, the project's DECISIONS.md and, if indexed, codegraph. | Nothing. |
+| Prompt | It writes the coder's prompt. `skel-critic` checks it against your words, `skel-gate` scores it. | Read it, then say **yes** or correct it. |
 | Phase | It picks the phase mechanically: any new exported function, module or type is **new logic**, and anything else is a **small fix**. | Nothing. |
 | Skeleton (new logic) | The skeleton agent (Opus) writes stubs and short contracts under `spec/` on its own branch `agent/<ID>-skeleton`. A gate scores it, including whether the contracts compose. | Review the diff and say **yes**, or tell it what to change. |
 | Tests | The tester agent writes tests from the contract only, never from the code, at least one per stub. They must fail on the empty stubs (or on the base branch for a small fix). | Nothing. |
@@ -55,12 +56,13 @@ Start with `/skel:task <issue id or plain description>`.
 | Code gate | Mechanical checks come first: tests, type check against `spec/`, mutation score, complexity. The LLM review comes second. A failing component goes back alone, at most 2 rounds. | Nothing, unless it comes back to you after 2 rounds. |
 | Ship | Run `/skel:ship <ID>` when you agree. That opens the PR and the reviewer loop. | Merge the PR yourself. |
 
-Several tasks can run at once, one task-runner each.
+Several tasks can run at once, one `skel-runner` each.
 
 ## 3. When an agent asks something
 
 An agent that needs a decision or access writes a question and stops. It reaches you in three ways:
-- in the orchestrator's next reply (the inbox hook adds open questions to every prompt);
+- in the orchestrator's next reply (the inbox hook adds open questions to every prompt; only this
+  project's: the workspaces its `.skel/projects.json` maps and, once it has task state, its tasks' agents);
 - in `/skel:inbox`;
 - as a macOS notification, if you install the optional watcher.
 
