@@ -96,3 +96,16 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 - `references/`: why and the format; `contracts`, `branches`, `tester`, `gates`, `models`, `policy`.
 - `templates/`: stubs, `INVARIANTS`, prompt, summary, report, handoff.
 - `docs/method.md`: the method for humans, with both papers. Gates follow Agent GPA (arXiv 2510.08847): goal = prompt, plan = skeleton, action = code.
+
+## References
+- Golatkar, Achille, Zabounidis et al. *Skeleton Coding: Program Structure as a Specification for Agents*. arXiv:2610.38214. https://arxiv.org/html/2610.38214v1
+  - Results used here:
+    - Thm 2.1: a test is worth only as much as the skeleton is strong;
+    - Thm 2.2: local tests per interface;
+    - Thm 2.4: parts in parallel only when contracts compose;
+    - Prop 3.1: rework per component;
+    - Prop 3.2: mechanical checks before an LLM judge;
+    - Fig. 5: Opus for the skeleton, Sonnet for the code;
+    - Fig. 2 and 9: terse contracts, complex functions first.
+- Jia, Huang, Vytla et al. *What Is Your Agent's GPA? A Framework for Evaluating Agent Goal-Plan-Action Alignment*. arXiv:2510.08847. https://arxiv.org/html/2510.08847
+  - Used for the gates: goal, plan and action judged separately, with reference-free LLM judges and evidence-backed rubrics.
