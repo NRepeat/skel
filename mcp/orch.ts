@@ -1,0 +1,665 @@
+// The supervisor side of `orch`: the only code that touches Coder. The sandbox sees just the
+// methods below; the Coder URL and token stay in this process.
+import { execFile, spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+const run = promisify(execFile)
+
+/** Shown to the model verbatim: the whole API it can program against. */
+export const ORCH_TYPES = `
+type Workspace = { name: string; status: string; outdated: boolean }
+type Agent = { id: string; status: string; session: boolean; started: string }
+
+declare const orch: {
+  /** Coder workspaces (one per client repo) and their state. */
+  workspaces(): Promise<Workspace[]>
+  /**
+   * How a Linear issue maps to a run: projects (Linear project -> workspace, or {repo label ->
+   * workspace} for multi-repo projects, first entry = default), repos (workspace -> GitHub repo),
+   * labels (hard -> opus, preview -> base from preview[workspace], null = do not start),
+   * repo_dirs (workspace -> {repo label -> folder in ~}).
+   */
+  projects(): Promise<Record<string, unknown>>
+  /** Agents started in a workspace. session=false: the Claude session has ended. */
+  agents(input: { workspace: string }): Promise<Agent[]>
+  /**
+   * Start an autonomous Claude Code agent on a task in its own git worktree (~/agents/<id>,
+   * branch agent/<id>). It commits locally and never pushes. id: Linear id or a short name.
+   * repo: folder in the workspace's home (default: the first clone). model: default sonnet.
+   * Its session syncs to Delta on the user's Mac. The mandatory verification rule (tests and/or
+   * Chrome, evidence under "## Verification" in summary.md) is appended to every task for you.
+   */
+  run(input: { workspace: string; id: string; task: string; repo?: string; base?: string; model?: 'sonnet' | 'opus' | 'haiku' }): Promise<string>
+  /**
+   * Skeleton first (user rule for new logic). Starts a SEPARATE agent <id>-skeleton (branch
+   * agent/<id>-skeleton, its own Delta thread) that writes ONLY the skeleton: stubs under spec/
+   * (signatures, types, constants, doc comments with @throws and Ensures), spec/INVARIANTS.md and the
+   * planned tests. It commits and stops. wait()/diff()/summary() it with id '<id>-skeleton'. The user's
+   * edits go through rework({ id: '<id>-skeleton' }). On the user's yes call approve().
+   * model defaults to opus here (user rule: Opus writes skeletons; Sonnet, or Haiku for trivial parts, implements).
+   */
+  skeleton(input: { workspace: string; id: string; task: string; repo?: string; base?: string; model?: 'sonnet' | 'opus' | 'haiku' }): Promise<string>
+  /**
+   * The user approved the skeleton: starts the coder <id> (branch agent/<id>, its own Delta thread) on
+   * top of agent/<id>-skeleton. Pass the approved prompt again as task. The skeleton branch is the fixed
+   * reference: the coder never changes spec/ and asks through question.md when the skeleton is wrong.
+   * parts: when part() agents already implemented pieces, the coder merges agent/<id>-<part> in this
+   * order and verifies the whole. Then wait() and judge like any run.
+   */
+  approve(input: { workspace: string; id: string; task: string; parts?: string[]; repo?: string; base?: string; model?: 'sonnet' | 'opus' | 'haiku' }): Promise<string>
+  /**
+   * The user changed the skeleton after approval (in the skeleton's thread, committed there). Tells
+   * the coder <id> to merge agent/<id>-skeleton and align the code to the new spec/. Then wait().
+   */
+  skeletonUpdated(input: { workspace: string; id: string }): Promise<string>
+  /**
+   * Parallel implementation of an approved skeleton: a separate agent <id>-<part> starts from
+   * agent/<id>-skeleton and implements ONLY files (file-disjoint from the other parts). Pass the same
+   * repo/base/model as the skeleton run. wait()/summary()/rework() it with id <id>-<part>. When all
+   * parts pass, approve({ ..., parts }) starts the coder <id>, which merges them and verifies the whole.
+   */
+  part(input: { workspace: string; id: string; part: string; files: string[]; notes?: string; repo?: string; base?: string; model?: 'sonnet' | 'opus' | 'haiku' }): Promise<string>
+  /**
+   * Independent tester, in parallel with the coder <id>: a separate agent <id>-tests (branch
+   * agent/<id>-tests, its own Delta thread). Start it only after the user approved the skeleton: tests
+   * are informative only against a frozen structure. It writes tests from the contract only — the acceptance
+   * criteria in task, and with a skeleton every Ensures/@throws in spec/ and spec/INVARIANTS.md. It never
+   * looks at the implementation. With a skeleton it starts from agent/<id>-skeleton and must show every
+   * test red on empty stubs; without one (small fix) it starts from the base and every test must fail
+   * there (it reproduces the bug). The red run is the "## Verification" of its summary.md. Pass the same
+   * repo/base/model as the coder. wait()/summary()/diff()/rework() it with id '<id>-tests'.
+   */
+  tests(input: { workspace: string; id: string; task: string; repo?: string; base?: string; model?: 'sonnet' | 'opus' | 'haiku' }): Promise<string>
+  /**
+   * The tester's tests passed your check: tells the live coder <id> to merge agent/<id>-tests, keep
+   * those test files unchanged, make them green and verify again. Returns which files and commit it sent.
+   * Then wait() the coder.
+   */
+  testsReady(input: { workspace: string; id: string }): Promise<string>
+  /**
+   * status: running | exited <code>. summary: the agent's summary.md, null until it writes one.
+   * verified: summary.md has a non-empty "## Verification" section; ship() refuses without it.
+   */
+  summary(input: { workspace: string; id: string }): Promise<{ status: string; summary: string | null; verified: boolean }>
+  /**
+   * Block until the agent has finished (summary.md written or Claude exited), or until its review
+   * is done (for: 'review'). Polls every 20 s; timeoutMin defaults to 30, at most 55.
+   */
+  wait(input: { workspace: string; id: string; for?: 'agent' | 'review'; timeoutMin?: number }): Promise<{ done: boolean; status: string; question?: string }>
+  /**
+   * Open questions and access requests from agents in all running workspaces (their question.md).
+   * wait() also returns early with question set when the agent asks. Relay them to the user.
+   */
+  inbox(): Promise<{ workspace: string; id: string; question: string }[]>
+  /**
+   * The user's answer to an agent's open question; the live session continues with it. Then wait()
+   * as usual. Never put a secret value in text: access is granted outside this API.
+   */
+  answer(input: { workspace: string; id: string; text: string }): Promise<string>
+  /** The agent's commits and changes against its base branch. patch is cut at 60 KB. */
+  diff(input: { workspace: string; id: string }): Promise<{ base: string; log: string; stat: string; patch: string }>
+  /** Independent reviewer agent on PR #pr (needs the PR: ship first); posts the verdict as a PR comment. Runs in the background — follow with wait({ for: 'review' }). */
+  review(input: { workspace: string; id: string; pr: number }): Promise<string>
+  /** The latest review: status running | done, verdict APPROVE | CHANGES | ERROR (null while running), round, review text. */
+  reviewResult(input: { workspace: string; id: string }): Promise<{ status: string | null; verdict: string | null; round: number | null; review: string | null }>
+  /** rework() with the reviewer's latest review as the notes; then wait() and ship() again to update the PR. */
+  feedback(input: { workspace: string; id: string }): Promise<string>
+  /**
+   * Send the agent back for rework with your own notes (the user's or yours), with or without a PR.
+   * The notes plus the verification rule go to ~/.agents/<id>/rework.md, the live session is told
+   * to address every item, and summary.md is cleared so wait() blocks until the new one.
+   */
+  rework(input: { workspace: string; id: string; notes: string }): Promise<string>
+  /**
+   * Past tasks similar to text (vector search over finished tasks, multilingual), nearest first.
+   * Use at the context step with the issue's title + description; project narrows to one Linear project.
+   */
+  similar(input: { text: string; project?: string; k?: number }): Promise<{ id: string; distance: number; title: string; project?: string; outcome?: string; summary?: string; skeleton?: string; review?: string; gates?: string }[]>
+  /**
+   * Store a task in the memory similar() searches. Call when the PR opens and again after the review
+   * loop; later calls fill in fields. The dispatcher records the outcome (merged / closed) itself.
+   */
+  remember(input: { id: string; project?: string; workspace?: string; title?: string; description?: string; prompt?: string; skeleton?: string; summary?: string; review?: string; gates?: string; outcome?: string }): Promise<{ remembered: string }>
+  /** The agent's public.md: 1–3 plain sentences for the client / PM. null until written. */
+  clientNote(input: { workspace: string; id: string }): Promise<string | null>
+  /** Recent Delta threads on the user's Mac, newest first (agent sessions sync there). */
+  threads(input?: { limit?: number }): Promise<{ id: string; name: string; created: string }[]>
+  /** Push the agent's branch and open a PR. Only after the user said yes in the conversation. Refuses unless summary() is verified. */
+  ship(input: { workspace: string; id: string }): Promise<string>
+  /** Archive and remove the agent. Refuses while it has unshipped commits. */
+  clean(input: { workspace: string; id: string }): Promise<string>
+}
+`
+
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+function name(kind: string, value: unknown): string {
+  if (typeof value !== 'string' || !NAME.test(value)) throw new Error(`invalid ${kind}: ${JSON.stringify(value)}`)
+  return value
+}
+
+/**
+ * Coder credentials, first found wins: the macOS Keychain (orch-coder-url / orch-coder-token),
+ * then files in ~/.config/orch/ (url, token — for a Linux host), else the CLI's own session.
+ */
+async function coderEnv(): Promise<NodeJS.ProcessEnv> {
+  const keychain = (service: string) => run('security', ['find-generic-password', '-s', service, '-w']).then((r) => r.stdout.trim())
+  const file = (name: string) => readFile(join(homedir(), '.config/orch', name), 'utf8').then((s) => s.trim())
+  for (const source of [keychain, file]) {
+    try {
+      const [url, token] = await Promise.all([source(source === keychain ? 'orch-coder-url' : 'url'), source(source === keychain ? 'orch-coder-token' : 'token')])
+      if (url && token) return { ...process.env, CODER_URL: url, CODER_SESSION_TOKEN: token }
+    } catch { /* try the next source */ }
+  }
+  return process.env
+}
+
+async function coder(args: string[], input?: string): Promise<string> {
+  const env = await coderEnv()
+  return new Promise((resolve, reject) => {
+    const child = spawn('coder', args, { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    let out = ''
+    let err = ''
+    child.stdout.on('data', (d) => (out += d))
+    child.stderr.on('data', (d) => (err += d))
+    const timer = setTimeout(() => child.kill('SIGTERM'), 5 * 60_000)
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (code === 0) resolve(out.trim())
+      else reject(new Error((err || out).trim().split('\n').slice(-5).join('\n') || `coder exited ${code}`))
+    })
+    child.stdin.end(input ?? '')
+  })
+}
+
+// `coder ssh` joins its arguments with spaces and hands them to the remote shell, so each one is
+// single-quoted here: an argument always arrives as exactly one word.
+const quote = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`
+const ssh = (workspace: string, command: string[], input?: string) =>
+  coder(['ssh', name('workspace', workspace), '--', ...command.map(quote)], input)
+
+/** Appended to every task and rework (user rule: nothing ships unverified). */
+export const verifyRule = (id: string) => `
+## Verification (mandatory, user rule)
+Before you write summary.md, prove the change works:
+- Logic: run the affected tests; when the logic is testable, add a test that fails without your change and passes with it.
+- Anything visible in a browser: start the dev server on a free port, open the changed page with chrome-devtools, check the behaviour and that the console has no new errors, and save screenshots to /home/coder/.agents/${id}/verify/.
+- Erosion of the source files you changed: the cyclomatic complexity (CC) of every function in them, then erosion = sum of CC over functions with CC > 10, divided by the sum of CC over all of them. TypeScript/JS: \`npx eslint --rule '{"complexity":["warn",0]}' -f json <files>\` reports each function's CC; Go: \`gocyclo -over 0 <files>\`. Report "erosion: X% (CC>10: <function names>)". If neither tool runs, say so.
+summary.md MUST contain a section "## Verification" that lists every check: the exact command or URL, and its result (pass/fail counts, exit code, what the screenshot shows). If something could not be verified, say so there with the reason. Never claim it works without evidence — work without this section is sent back.`
+
+/**
+ * Skeleton coding (after "Skeleton Coding", arXiv 2610.38214, and the spec/ + INVARIANTS.md layout
+ * of strands-labs/ai-functions): structure as code first, reviewed by the user, implementation after.
+ */
+export const skeletonRule = (id: string) => `
+## Skeleton first (user rule) — in this run write ONLY the skeleton, no implementation
+The user reviews the structure before any code is written. Produce it as code, commit it, and stop.
+- Stubs live under spec/, mirroring the source path (spec/src/features/x/api.d.ts for src/features/x/api.ts).
+  TypeScript: .d.ts with \`export declare function\`, \`export declare class\`, \`export type\`, \`export declare const\`.
+  Go: a .go file under spec/ with the signatures and \`panic("skeleton")\` bodies. Other languages: their stub form.
+- Only what this change adds or changes: modules, data types and shapes, function/method signatures, constants.
+  Keep it short: state the decisions an implementer needs, nothing else. Prefer the smallest structure that
+  solves the task — no class where a function does, no new layer for one call site, no speculative options.
+- Contracts terse, always: no filler, no articles, fragments OK, one fact per line. Detailed prose contracts
+  lower the implementer's accuracy (Skeleton Coding, Fig. 9), most for small models.
+- Every function/method gets a doc comment:
+    one line: what + why;
+    @param / @returns, a few words each;
+    @throws — EVERY error it can raise, each a named error type (declare those types in the skeleton too);
+    Ensures: — post-conditions, one per line, "WHEN <situation> THEN <result>", a few words each.
+  Ensures go first to the most complex functions; a trivial getter or mapper may have none.
+- Expose intermediate values in the signatures, so each component can be tested on its own: no one big
+  function hiding its steps.
+- Rules that two or more modules must agree on go to spec/INVARIANTS.md (create it if missing):
+    ## I<n> — <short title>
+    <the rule>. <what breaks if it is violated>.
+    Must agree: <the functions/classes/modules involved>
+  A rule about one function stays in its Ensures, not here.
+- Tests you will write: list them in summary.md, one line each, mapped to the Ensures/@throws they prove.
+- Commit with the message "${id}: skeleton". Then write summary.md with: the skeleton files, a 3–6 line
+  overview of the design, the decisions the user should check, and the planned tests. Then STOP and wait —
+  do not start implementing until the user approves.`
+
+/** The approved skeleton's branch: written by the skeleton agent, frozen once the user approves it. */
+export const skeletonBranch = (id: string) => `agent/${id}-skeleton`
+
+export const implementRule = (id: string, skeleton: string) => `
+## Implement to the approved skeleton (user rule)
+- The approved skeleton is the local branch ${skeleton}. It is the fixed reference: rely on it, not on memory.
+  Never change or delete its files in spec/ (stubs, INVARIANTS.md); the only files you add there are the
+  *.check.ts proofs below. Before every commit run \`git diff --name-only --diff-filter=MDR ${skeleton} -- spec/\`:
+  it must print nothing.
+- Implement exactly to spec/: the same signatures and types, every @throws raised as declared, every
+  Ensures line and every INVARIANTS rule held. If the skeleton turns out to be wrong or incomplete, do not work
+  around it: write question.md (kind: question) saying what is wrong and what you would change, and stop.
+- Prove the code matches spec/ with the type checker. TypeScript: next to each stub add spec/<path>.check.ts:
+    import type * as Spec from './<name>'
+    import * as Impl from '<relative path to the source module>'
+    export const matches: typeof Spec = Impl
+  and make sure tsc covers it (it fails when a signature drifts). Go: the package builds against the
+  skeleton's signatures. Write one test per Ensures line and per @throws.
+- spec/ stays in the repository: a later task changes its skeleton first.
+${verifyRule(id)}`
+
+/** The tester's branch: tests written from the contract by an agent that never sees the code. */
+export const testsBranch = (id: string) => `agent/${id}-tests`
+
+/**
+ * The independent tester's rule. A coder testing its own code tests what it wrote, not what was asked,
+ * so the tests come from the contract and must be red before any implementation exists.
+ * id: the task id; skeleton: the approved skeleton branch, or null for a small fix against the base.
+ */
+export const testsRule = (id: string, skeleton: string | null) => `
+## Tests from the contract (user rule) — in this run write ONLY tests, no implementation
+Another agent implements this change in parallel. Your tests are the independent check of its work, so they
+come from the contract, never from code.
+- Sources: the acceptance criteria in the task above${skeleton ? `, every Ensures line and every @throws in
+  spec/ (the approved skeleton), and every rule in spec/INVARIANTS.md` : ''}. At least one test per item; name
+  each test after what it proves.
+- Test locally, component by component: ${skeleton
+    ? `at least one test per stub in spec/ that has Ensures or @throws, against that
+  function's own contract, asserting the intermediate values its signature exposes. A fault in one component can
+  be masked by later code before the final output, so end-to-end tests miss it; write end-to-end tests only for the
+  acceptance criteria and for every seam the task lists under "Seams" (where stubs that each meet their contract
+  can still combine wrongly).`
+    : `test the function or module where the fault lives, through its own interface, asserting its own
+  result. Add an end-to-end test only for an acceptance criterion that no single function shows.`}
+- Never look at the implementation: not the branch agent/${id}, not ~/agents/${id}, not any other agent's
+  worktree or branch except ${skeleton ?? 'your base'}.
+- Write test files only, where the project's test runner already finds them, with its existing framework and
+  helpers. Do not edit source files${skeleton ? ', spec/' : ''}, configs, or existing tests. Test behaviour through
+  the public ${skeleton ? 'signatures in spec/' : 'interface'}, not internals; never mock the module under test.
+- Prove the tests are red. ${skeleton
+    ? `The source modules do not exist yet. Create throwaway stubs at the source paths spec/ mirrors, with the
+  exact signatures from spec/ and every body returning the empty value of its return type ('', 0, false, [], {},
+  null, undefined, or a Promise of it), never throwing. Run your tests against them:
+  every test must FAIL on an assertion, not on an import, compile or type error.
+  Then delete the stubs; they are never committed.`
+    : `Run them against the current code:
+  every test must FAIL on an assertion, not on an import, compile or type error. That failure is the bug, reproduced.`}
+  A test that passes here checks nothing: rewrite it until it fails for the reason it exists.
+- Commit only the test files, with the message "${id}: tests". Then write summary.md with:
+    ## Test files — one repo-relative path per line, nothing else in the section
+    ## Coverage — one line per test: its name -> the criterion${skeleton ? ', Ensures, @throws or invariant' : ''} it proves
+    ## Verification — the exact command of the red run, its result (N of N failed), and one line per test with
+    its failure (expected vs received). Save the full output to /home/coder/.agents/${id}-tests/verify/red.log.
+  Then STOP.`
+
+/** Appended to every task: questions and access needs go to the user through question.md, never guessed. */
+export const askRule = (id: string) => `
+## Questions and access (user rule)
+If you need a decision only the user can make, or access you do not have (a secret, an account, a service,
+a permission), do not guess and do not work around it. Write /home/coder/.agents/${id}/question.md:
+    kind: question | access
+    <the question in one or two plain sentences, with what you found that led to it>
+    options:
+    1. <option> — <what it means for the code>
+    2. ...
+    access: <NAME of the env var or permission you need; never ask for or write a secret value>
+Then stop and wait. The answer arrives as a message pointing to answer.md.`
+
+/** summary.md has a "## Verification" heading followed by at least one line of content. */
+export function isVerified(summary: string | null): boolean {
+  const match = summary?.match(/^##\s*Verification\b[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/im)
+  return !!match && match[1].trim().length > 0
+}
+
+/** A file in the workspace's home, or null when it does not exist. */
+const read = (workspace: string, path: string) => ssh(workspace, ['cat', path]).catch(() => null)
+
+/** Task memory (memory.py, sqlite-vec) lives in one Coder workspace, `orchestrator` unless configured. */
+const MEMORY_WS = process.env.ORCH_MEMORY_WORKSPACE ?? 'orchestrator'
+const memory = async (command: string, input: unknown) => JSON.parse(await ssh(MEMORY_WS,
+  ['env', 'HF_HUB_DISABLE_PROGRESS_BARS=1', '/home/coder/.local/share/orch-memory/venv/bin/python', '/home/coder/orch-mcp/memory.py', command],
+  JSON.stringify(input)))
+const MEMORY_FIELDS = ['project', 'workspace', 'title', 'description', 'prompt', 'skeleton', 'summary', 'review', 'gates', 'outcome']
+
+const DELTA = process.platform === 'darwin'
+  ? '/Applications/Delta.app/Contents/MacOS/delta'
+  : join(homedir(), '.local/bin/delta')
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * Hand a note to an agent's live session: write it to ~/.agents/<id>/<kind>.md, clear summary.md so
+ * wait() blocks until the new one, and type one line into the Claude TUI (as agent-feedback does).
+ * The TUI can drop input while busy, so resend until the marker shows up in the session transcript.
+ */
+async function deliver(workspace: string, id: string, kind: string, content: string,
+  message: (file: string, marker: string) => string): Promise<string> {
+  const dir = `.agents/${id}`
+  const alive = 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])'
+  await ssh(workspace, ['python3', '-c', alive, `${dir}/sock`])
+    .catch(() => { throw new Error(`agent ${id} has no live session; start a new run() with the notes instead`) })
+  const file = `/home/coder/${dir}/${kind}.md`
+  await ssh(workspace, ['tee', file], content)
+  await ssh(workspace, ['rm', '-f', `${dir}/summary.md`])
+  const marker = `${kind.toUpperCase()}-${Date.now()}`
+  const seen = () => ssh(workspace, ['sh', '-c', `grep -lq ${marker} ~/.claude/projects/*-agents-${id}/*.jsonl`]).then(() => true, () => false)
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await ssh(workspace, ['dtach', '-p', `${dir}/sock`], message(file, marker))
+    await sleep(1000)
+    await ssh(workspace, ['dtach', '-p', `${dir}/sock`], '\r')
+    for (let i = 0; i < 6; i++) {
+      await sleep(5000)
+      if (await seen()) return `${kind} sent to ${id} (attempt ${attempt}); wait() for the new summary`
+    }
+  }
+  throw new Error(`${kind} notes written to ${file}, but the session did not pick up the message; attach and paste it`)
+}
+
+/** The skeleton agent's committed head (short sha). Refuses while its worktree has uncommitted changes. */
+async function skeletonCommit(workspace: string, id: string): Promise<string> {
+  const wt = `agents/${id}-skeleton`
+  const status = await ssh(workspace, ['git', '-C', wt, 'status', '--porcelain'])
+    .catch(() => { throw new Error(`no skeleton agent ${id}-skeleton in ${workspace}; run skeleton() first`) })
+  if (status.trim()) throw new Error(`${id}-skeleton has uncommitted changes: the skeleton must be committed first`)
+  return (await ssh(workspace, ['git', '-C', wt, 'rev-parse', '--short', skeletonBranch(id)])).trim()
+}
+
+/** The skeleton's commit, or null when this task has no skeleton agent (a small fix). */
+const skeletonIfAny = (workspace: string, id: string) =>
+  skeletonCommit(workspace, id).catch((e) => { if (/no skeleton agent/.test(e.message)) return null; throw e })
+
+export const orch: Record<string, (input?: any) => Promise<unknown>> = {
+  async workspaces() {
+    const list = JSON.parse(await coder(['list', '--output', 'json']))
+    return list.map((w: any) => ({ name: w.name, status: w.latest_build.status, outdated: w.outdated }))
+  },
+
+  // The mapping lives in the user's config (SKEL_CONFIG, written by the installer), never in this package.
+  async projects() {
+    const path = process.env.SKEL_CONFIG ?? join(homedir(), '.skel/config.json')
+    const { _note, ...map } = JSON.parse(await readFile(path, 'utf8').catch(() => { throw new Error(`no config at ${path}: run the installer or set SKEL_CONFIG`) }))
+    return map
+  },
+
+  async agents({ workspace }) {
+    const out = await ssh(workspace, ['agent-ls'])
+    return out.split('\n').filter(Boolean).map((line) => {
+      const [id, status, session, ...started] = line.trim().split(/\s+/)
+      return { id, status, session: session === 'session=yes', started: started.join(' ') }
+    })
+  },
+
+  // `rule` is internal (skeleton() passes skeletonRule). Sandbox input is JSON, so it can never carry
+  // a function: anything else falls back to the verification rule.
+  async run({ workspace, id, task, repo, base, model, rule }) {
+    if (typeof rule !== 'function') rule = verifyRule
+    if (typeof task !== 'string' || !task.trim()) throw new Error('task is empty')
+    const env = [] as string[]
+    if (repo !== undefined) env.push(`AGENT_REPO_DIR=/home/coder/${name('repo', repo)}`)
+    if (base !== undefined) {
+      if (typeof base !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(base)) throw new Error(`invalid base: ${JSON.stringify(base)}`)
+      env.push(`AGENT_BASE=${base}`)
+    }
+    if (model !== undefined) {
+      if (!['sonnet', 'opus', 'haiku'].includes(model)) throw new Error('model must be sonnet, opus or haiku')
+      env.push(`AGENT_MODEL=${model}`)
+    }
+    // The task text travels on stdin only, never on the remote command line.
+    return ssh(workspace, ['env', ...env, 'agent-run', name('id', id)], task.trimEnd() + '\n' + rule(id) + '\n' + askRule(id))
+  },
+
+  // The skeleton gets its own agent, branch and Delta thread (<id>-skeleton): the user reviews it alone,
+  // can switch back to that thread to change it later, and the coder builds on a branch it never rewrites.
+  // User rule: Opus writes the skeleton; with a detailed skeleton Sonnet/Haiku implement it within a few
+  // points of Opus at a fraction of the cost (Skeleton Coding, Fig. 5). run()/approve()/part() stay sonnet.
+  skeleton: async (input) => orch.run({ ...input, model: input?.model ?? 'opus', id: `${name('id', input?.id)}-skeleton`, rule: skeletonRule }),
+
+  async approve({ workspace, id, task, parts, repo, base, model }) {
+    name('id', id)
+    if (typeof task !== 'string' || !task.trim()) throw new Error('task is empty: pass the approved prompt again')
+    if (parts !== undefined && (!Array.isArray(parts) || !parts.length)) throw new Error('parts must be a non-empty list')
+    const branches = (parts ?? []).map((p: unknown) => `agent/${name('id', `${id}-${p}`)}`)
+    const skeleton = skeletonBranch(id)
+    const commit = await skeletonCommit(workspace, id)
+    const text = `${task.trimEnd()}
+
+## The approved skeleton
+The user approved the skeleton on the local branch ${skeleton} (commit ${commit}), written by another agent.
+Before anything else run \`git reset --hard ${skeleton}\` in your worktree: your branch is new, and this puts
+the skeleton under it.${branches.length ? `
+
+## Parts already implemented by other agents
+Do not implement them again. Merge them into your branch in this order: ${branches.map((b) => `\`git merge --no-ff ${b}\``).join(', then ')}.
+Resolve conflicts without changing spec/. Then implement whatever the skeleton still leaves unimplemented,
+run the full test suite and the type checker, and verify the whole change.` : ''}`
+    return orch.run({ workspace, id, task: text, repo, base, model, rule: (i: string) => implementRule(i, skeleton) })
+  },
+
+  async skeletonUpdated({ workspace, id }) {
+    name('id', id)
+    const skeleton = skeletonBranch(id)
+    const commit = await skeletonCommit(workspace, id)
+    return deliver(workspace, id, 'skeleton-update', `# The skeleton changed\n\nThe user changed the skeleton: ${skeleton} is now at ${commit}.
+1. Commit your work in progress, then run \`git merge ${skeleton}\`. Resolve conflicts in favour of spec/.
+2. Bring the code in line with the new spec/: signatures, @throws, Ensures, INVARIANTS, and their tests.
+3. \`git diff --name-only --diff-filter=MDR ${skeleton} -- spec/\` must print nothing again.
+${verifyRule(id)}\n`,
+      (file, marker) => `The user changed the skeleton [${marker}]. Read ${file}, merge ${skeleton}, align the code to the new spec/, verify, commit locally (do not push), and rewrite summary.md (with ## Verification).`)
+  },
+
+  async part({ workspace, id, part, files, notes, repo, base, model }) {
+    name('id', id)
+    if (typeof part !== 'string' || !/^[a-z0-9]{1,8}$/.test(part)) throw new Error('part must be 1-8 lowercase letters/digits')
+    if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === 'string' && /^[A-Za-z0-9_.][A-Za-z0-9_./@()[\]-]*$/.test(f) && !f.includes('..')))
+      throw new Error('files must be a non-empty list of repo-relative paths')
+    if (notes !== undefined && typeof notes !== 'string') throw new Error('notes must be a string')
+    const sub = `${id}-${part}`
+    const task = `# Part ${part} of ${id}
+The skeleton for ${id} is approved and lives on the local branch ${skeletonBranch(id)}; other agents implement the other parts in parallel.
+Before anything else run \`git reset --hard ${skeletonBranch(id)}\` in your worktree: your branch is new, and this puts the approved skeleton under it.
+Implement ONLY these files, to their stubs in spec/:
+${files.map((f) => `- ${f}`).join('\n')}
+plus their tests. Do not edit any other file, and do not change spec/ (the other parts build on it): if the
+skeleton is wrong or the part cannot be done within these files, stop and explain it in summary.md.
+${notes?.trim() ? `\nNotes from the orchestrator:\n${notes.trim()}\n` : ''}`
+    await skeletonCommit(workspace, id)
+    return orch.run({ workspace, id: sub, task, repo, base, model, rule: (i: string) => implementRule(i, skeletonBranch(id)) })
+  },
+
+  async tests({ workspace, id, task, repo, base, model }) {
+    name('id', id)
+    if (typeof task !== 'string' || !task.trim()) throw new Error('task is empty')
+    const commit = await skeletonIfAny(workspace, id)
+    const skeleton = commit && skeletonBranch(id)
+    const text = skeleton ? `${task.trimEnd()}
+
+## The approved skeleton
+The skeleton is approved on the local branch ${skeleton} (commit ${commit}). Before anything else run
+\`git reset --hard ${skeleton}\` in your worktree: your branch is new, and this puts the skeleton under it.` : task
+    return orch.run({ workspace, id: `${id}-tests`, task: text, repo, base, model, rule: () => testsRule(id, skeleton) })
+  },
+
+  async testsReady({ workspace, id }) {
+    name('id', id)
+    const wt = `agents/${id}-tests`
+    const git = (...args: string[]) => ssh(workspace, ['git', '-C', wt, ...args])
+    const status = await git('status', '--porcelain')
+      .catch(() => { throw new Error(`no tests agent ${id}-tests in ${workspace}; run tests() first`) })
+    if (status.trim()) throw new Error(`${id}-tests has uncommitted changes: the tests must be committed first`)
+    const skeleton = await skeletonIfAny(workspace, id)
+    const from = skeleton ? skeletonBranch(id) : ((await read(workspace, `.agents/${id}-tests/base`)) ?? 'origin/main').trim()
+    if (!/^[A-Za-z0-9._/-]+$/.test(from)) throw new Error(`unexpected base branch: ${from}`)
+    const branch = testsBranch(id)
+    const files = (await git('diff', '--name-only', `${from}...${branch}`)).split('\n').filter(Boolean)
+    if (!files.length) throw new Error(`${branch} adds no files on top of ${from}`)
+    const commit = (await git('rev-parse', '--short', branch)).trim()
+    const check = `git diff --name-only --diff-filter=MDR ${branch} -- ${files.join(' ')}`
+    const sent = await deliver(workspace, id, 'tests', `# Tests from the contract are ready
+
+An independent agent wrote tests for this task from the contract, without seeing your code: ${branch} (commit ${commit}).
+Files:
+${files.map((f) => `- ${f}`).join('\n')}
+1. Commit your work in progress, then run \`git merge --no-ff ${branch}\`.
+2. Make every one of these tests pass by fixing the code. Never change, skip or delete these files:
+   \`${check}\` must print nothing before every commit.
+3. If you believe one of these tests is wrong, do not work around it: write question.md (kind: question)
+   with the test, what it expects, and why you think the contract says otherwise, and stop. The user decides.
+4. The "## Verification" of summary.md must show the run of these test files with N of N passed, and the
+   output of the check in step 2 (empty).
+5. Mutation score of these tests: if the repo already has StrykerJS (TypeScript) or go-mutesting (Go), run it
+   with only these test files, mutating only the source files your change touched, and put the score
+   (killed / total mutants) in "## Verification". If the repo has no mutation tool, do not add one; say so there.
+${verifyRule(id)}\n`,
+      (file, marker) => `Independent tests for this task are ready [${marker}]. Read ${file}, merge ${branch}, make its tests pass without changing them, verify, commit locally (do not push), and rewrite summary.md (with ## Verification).`)
+    return `${sent}\nfiles: ${files.join(', ')}; commit ${commit}`
+  },
+
+
+  async summary({ workspace, id }) {
+    const dir = `.agents/${name('id', id)}`
+    const status = await ssh(workspace, ['cat', `${dir}/status`])
+    const summary = await read(workspace, `${dir}/summary.md`)
+    return { status, summary, verified: isVerified(summary) }
+  },
+
+  async wait({ workspace, id, for: what = 'agent', timeoutMin = 30 }) {
+    if (!['agent', 'review'].includes(what)) throw new Error("for must be 'agent' or 'review'")
+    if (typeof timeoutMin !== 'number' || timeoutMin <= 0 || timeoutMin > 55) throw new Error('timeoutMin must be in (0, 55]')
+    const dir = what === 'agent' ? `.agents/${name('id', id)}` : `.agents-review/${name('id', id)}`
+    const deadline = Date.now() + timeoutMin * 60_000
+    while (true) {
+      const status = (await read(workspace, `${dir}/status`)) ?? 'missing'
+      const question = what === 'agent' ? await read(workspace, `${dir}/question.md`) : null
+      if (question !== null) return { done: false, status, question }
+      const done = what === 'agent'
+        ? status.startsWith('exited') || (await read(workspace, `${dir}/summary.md`)) !== null
+        : status === 'done'
+      if (done || Date.now() > deadline) return { done, status }
+      await sleep(20_000)
+    }
+  },
+
+  async diff({ workspace, id }) {
+    const wt = `agents/${name('id', id)}`
+    const base = ((await read(workspace, `.agents/${id}/base`)) ?? 'origin/main').trim()
+    if (!/^[A-Za-z0-9._/-]+$/.test(base)) throw new Error(`unexpected base branch: ${base}`)
+    const git = (...args: string[]) => ssh(workspace, ['git', '-C', wt, ...args])
+    const [log, stat, patch] = await Promise.all([
+      git('log', '--oneline', `${base}..HEAD`),
+      git('diff', '--stat', `${base}...HEAD`),
+      git('diff', `${base}...HEAD`),
+    ])
+    return { base, log, stat, patch: patch.length > 60_000 ? patch.slice(0, 60_000) + '\n… (cut at 60 KB)' : patch }
+  },
+
+  async review({ workspace, id, pr }) {
+    if (!Number.isInteger(pr) || pr <= 0) throw new Error('pr must be a positive integer')
+    return ssh(workspace, ['agent-review', name('id', id), String(pr)])
+  },
+
+  async reviewResult({ workspace, id }) {
+    const dir = `.agents-review/${name('id', id)}`
+    const [status, verdict, round, review] = await Promise.all(
+      ['status', 'verdict', 'round', 'review.md'].map((f) => read(workspace, `${dir}/${f}`)))
+    return { status, verdict, round: round === null ? null : Number(round), review }
+  },
+
+  // Through rework() rather than agent-feedback, so the reviewer round carries the verification rule too.
+  async feedback({ workspace, id }) {
+    const review = await read(workspace, `.agents-review/${name('id', id)}/review.md`)
+    if (!review) throw new Error(`no review for ${id} yet; review() and wait({ for: 'review' }) first`)
+    return orch.rework({ workspace, id, notes: `The PR reviewer requested changes. For every required item: reproduce it, fix it, add a test where it applies. Respond to optional items too.\n\n${review}` })
+  },
+
+  async rework({ workspace, id, notes }) {
+    name('id', id)
+    if (typeof notes !== 'string' || !notes.trim()) throw new Error('notes are empty')
+    // A tester is never asked for the coder's checks: it keeps its own rule (test files only, red run).
+    const rule = id.endsWith('-tests')
+      ? '\nKeep to the "Tests from the contract" rule in your task: test files only, never the implementation, and a new red run in "## Verification".'
+      : verifyRule(id)
+    return deliver(workspace, id, 'rework', `# Rework requested\n\n${notes.trim()}\n${rule}\n`,
+      (file, marker) => `The user sent this work back for rework [${marker}]. Read ${file} and address every item, then follow its Verification section, commit locally (do not push), and rewrite summary.md (with ## Verification) and public.md.`)
+  },
+
+  clientNote: ({ workspace, id }) => read(workspace, `.agents/${name('id', id)}/public.md`),
+
+  async similar({ text, project, k = 5 }) {
+    if (typeof text !== 'string' || !text.trim()) throw new Error('text is empty')
+    if (project !== undefined && typeof project !== 'string') throw new Error('project must be a string')
+    if (!Number.isInteger(k) || k < 1 || k > 20) throw new Error('k must be 1..20')
+    return memory('similar', { text, project, k })
+  },
+
+  async remember(input = {}) {
+    const task: Record<string, string> = { id: name('id', input.id) }
+    for (const f of MEMORY_FIELDS) {
+      if (input[f] === undefined) continue
+      if (typeof input[f] !== 'string') throw new Error(`${f} must be a string`)
+      task[f] = input[f]
+    }
+    return memory('remember', task)
+  },
+
+  async inbox() {
+    const running = (await orch.workspaces() as any[]).filter((w) => w.status === 'running').map((w) => w.name)
+    const scan = 'for f in ~/.agents/*/question.md; do [ -f "$f" ] && printf "\\n=== %s\\n" "$(basename "$(dirname "$f")")" && cat "$f"; done; true'
+    const found = await Promise.all(running.map(async (workspace) => {
+      const out = await ssh(workspace, ['sh', '-c', scan]).catch(() => '')
+      return out.split(/^=== /m).slice(1).map((block) => {
+        const [id, ...text] = block.split('\n')
+        return { workspace, id: id.trim(), question: text.join('\n').trim() }
+      })
+    }))
+    return found.flat()
+  },
+
+  async answer({ workspace, id, text }) {
+    const dir = `.agents/${name('id', id)}`
+    if (typeof text !== 'string' || !text.trim()) throw new Error('answer is empty')
+    if ((await read(workspace, `${dir}/question.md`)) === null) throw new Error(`${id} has no open question`)
+    // Move the question aside first, so a new question the agent writes after reading the answer survives.
+    await ssh(workspace, ['mv', `${dir}/question.md`, `${dir}/question.answered.md`])
+    try {
+      return await deliver(workspace, id, 'answer', `# Answer from the user\n\n${text.trim()}\n`,
+        (file, marker) => `The user answered your question [${marker}]. Read ${file} and continue the task with it; finish as the task says (summary.md with ## Verification).`)
+    } catch (e) {
+      await ssh(workspace, ['mv', `${dir}/question.answered.md`, `${dir}/question.md`]).catch(() => {})
+      throw e
+    }
+  },
+
+  async threads({ limit = 10 } = {}) {
+    if (!Number.isInteger(limit) || limit <= 0 || limit > 100) throw new Error('limit must be 1..100')
+    const { stdout } = await run(DELTA, ['thread', 'list', '--json'], { maxBuffer: 32 * 1024 * 1024 })
+    return JSON.parse(stdout).slice(0, limit).map((t: any) => ({ id: t.id, name: t.name, created: t.created_at_utc }))
+  },
+  async ship({ workspace, id }) {
+    const summary = await read(workspace, `.agents/${name('id', id)}/summary.md`)
+    if (!isVerified(summary))
+      throw new Error(`${id} is not verified: summary.md has no "## Verification" with evidence — rework() it first`)
+    return ssh(workspace, ['agent-ship', id])
+  },
+  clean: ({ workspace, id }) => ssh(workspace, ['agent-clean', name('id', id)]),
+}
+
+/** The read-only door (MCP `orch-read`, for reviewers): these methods and nothing else. */
+const READ = ['workspaces', 'projects', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads', 'similar'] as const
+export const orchRead: typeof orch = Object.fromEntries(READ.map((m) => [m, orch[m]]))
+
+export const ORCH_READ_TYPES = `
+declare const orch: {
+  /** Coder workspaces and their state. */
+  workspaces(): Promise<{ name: string; status: string; outdated: boolean }[]>
+  /** Linear project -> workspace/repo mapping. */
+  projects(): Promise<Record<string, unknown>>
+  /** Agents in a workspace. */
+  agents(input: { workspace: string }): Promise<{ id: string; status: string; session: boolean; started: string }[]>
+  /** status, summary.md (null until written), verified = summary has a non-empty "## Verification". */
+  summary(input: { workspace: string; id: string }): Promise<{ status: string; summary: string | null; verified: boolean }>
+  /** The agent's commits and changes against its base branch; patch cut at 60 KB. */
+  diff(input: { workspace: string; id: string }): Promise<{ base: string; log: string; stat: string; patch: string }>
+  /** The latest PR review: status, verdict, round, text. */
+  reviewResult(input: { workspace: string; id: string }): Promise<{ status: string | null; verdict: string | null; round: number | null; review: string | null }>
+  /** The agent's public.md for the client, null until written. */
+  clientNote(input: { workspace: string; id: string }): Promise<string | null>
+  /** Recent Delta threads. */
+  threads(input?: { limit?: number }): Promise<{ id: string; name: string; created: string }[]>
+  /** Past tasks similar to text (vector search), nearest first; project narrows to one Linear project. */
+  similar(input: { text: string; project?: string; k?: number }): Promise<{ id: string; distance: number; title: string; outcome?: string; summary?: string; skeleton?: string; review?: string }[]>
+}
+`

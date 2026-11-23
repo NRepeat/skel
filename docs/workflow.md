@@ -1,0 +1,76 @@
+# Working with skel
+
+You talk to one Claude Code session, the orchestrator. It never writes code. It writes prompts, runs
+agents in Coder workspaces, checks their work at gates, and stops for your yes at three points: the
+prompt, the skeleton, and shipping the PR.
+
+## 1. One-time setup
+
+1. **Install** in the folder you will run the orchestrator from: `npx skel`. See the README.
+2. **Map your projects** in `.skel/config.json`:
+   ```json
+   {
+     "projects": { "Shop": { "storefront": "shop-storefront", "backend": "shop-backend" } },
+     "repos":    { "shop-storefront": "your-org/storefront", "shop-backend": "your-org/backend" },
+     "preview":  { "shop-storefront": "dev" }
+   }
+   ```
+   - A project maps to a workspace, or to `{repo label: workspace}` when it has several repos.
+   - `preview` sets the base branch used when an issue has the `preview` label. `null` means agents
+     must not start there.
+3. **Prepare each workspace once.** It needs a clone of its repo in `~`, Claude Code and `gh` (both
+   logged in), and the agent scripts:
+   ```bash
+   tar -C <skel>/workspace -c . | coder ssh <workspace> -- 'mkdir -p /tmp/skel && tar -C /tmp/skel -x && bash /tmp/skel/setup.sh'
+   ```
+4. **Optional: task memory.** It lives in a workspace named `orchestrator` (override with
+   `ORCH_MEMORY_WORKSPACE`) and needs `fastembed` and `sqlite-vec`. Without it the orchestrator
+   skips the "similar past tasks" step.
+
+## 2. A task, step by step
+
+Start with `/skel:task <issue id or plain description>`.
+
+| Step | What happens | What you do |
+|---|---|---|
+| Context | The orchestrator reads the issue, finds similar past tasks and the project's decisions. | Nothing. |
+| Prompt | It writes the coder's prompt. `critic` checks it against your words, `gate-reviewer` scores it. | Read it, then say **yes** or correct it. |
+| Phase | It picks the phase mechanically: any new exported function, module or type is **new logic**, and anything else is a **small fix**. | Nothing. |
+| Skeleton (new logic) | The skeleton agent (Opus) writes stubs and short contracts under `spec/` on its own branch `agent/<ID>-skeleton`. A gate scores it, including whether the contracts compose. | Review the diff and say **yes**, or tell it what to change. |
+| Tests | The tester agent writes tests from the contract only, never from the code, at least one per stub. They must fail on the empty stubs (or on the base branch for a small fix). | Nothing. |
+| Code | The coder (Sonnet) starts from the frozen skeleton, merges the tests and makes them green. It may not change `spec/` or the tests. When one looks wrong, it asks you. | Answer questions if any (see 3). |
+| Code gate | Mechanical checks come first: tests, type check against `spec/`, mutation score, complexity. The LLM review comes second. A failing component goes back alone, at most 2 rounds. | Nothing, unless it comes back to you after 2 rounds. |
+| Ship | Run `/skel:ship <ID>` when you agree. That opens the PR and the reviewer loop. | Merge the PR yourself. |
+
+Several tasks can run at once, one task-runner each.
+
+## 3. When an agent asks something
+
+An agent that needs a decision or access writes a question and stops. It reaches you in three ways:
+- in the orchestrator's next reply (the inbox hook adds open questions to every prompt);
+- in `/skel:inbox`;
+- as a macOS notification, if you install the optional watcher.
+
+Answer with `/skel:inbox <ID> <your answer>`, or just tell the orchestrator. Never paste secrets: an
+agent asks for access by name only.
+
+## 4. Autonomous mode
+
+Say "autonomous mode" for one task or for the session. A passed gate then replaces your yes on the
+prompt and the skeleton, and the PR opens by itself. Merging always stays with you.
+
+## 5. Watching the agents
+
+- `/skel:status`: one line per agent, with role, status, whether it is verified, and any open question.
+- In a workspace: `agent-ls`, and `agent-attach <ID>` to join a live session. Detach with `Ctrl-\`.
+- With Delta (optional): each agent (skeleton, tests, coder) gets its own thread. The Changes pane
+  shows the skeleton diff first, then the coder's.
+
+## 6. Models
+
+- Opus writes the skeleton.
+- Sonnet does the coder, the tester and the parts. A trivial part may use Haiku.
+- The `hard` label on an issue moves the coder to Opus.
+
+With a detailed skeleton a small model gets close to a large one at far lower cost, so most of the
+spend goes into the structure, not the typing.

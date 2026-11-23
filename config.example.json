@@ -1,0 +1,28 @@
+{
+  "_note": "Maps your tracker's projects to Coder workspaces. The installer copies this to ~/.skel/config.json (or ./.skel/config.json with --local); edit it there.",
+  "projects": {
+    "Demo": "demo-app",
+    "Shop": {
+      "storefront": "shop-storefront",
+      "backend": "shop-backend"
+    }
+  },
+  "repos": {
+    "demo-app": "your-org/demo-app",
+    "shop-storefront": "your-org/storefront",
+    "shop-backend": "your-org/backend"
+  },
+  "labels": {
+    "hard": "opus",
+    "preview": "base branch from preview[workspace]; null = do not start"
+  },
+  "preview": {
+    "shop-storefront": "dev",
+    "shop-backend": null
+  },
+  "repo_dirs": {
+    "shop-backend": {
+      "worker": "~/worker"
+    }
+  }
+}
