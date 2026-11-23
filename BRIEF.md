@@ -73,6 +73,19 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
   - `sandbox: auto|docker|deno|off`.
 - Extra instructions: `agents.<role>.prompt`, `.skel/prompts/<role>.md`, and the repo's `SKEL.md` (read by the coding agents).
 
+## Slash commands (`commands/skel/<name>.md`, each loads its workflow)
+| Command | Does | Workflow |
+|---|---|---|
+| `/skel:setup` | config checklist, one question at a time | `workflows/setup.md` |
+| `/skel:task <id\|text>` | the full cycle, resumes from state | `workflows/task.md` → prompt, skeleton, tests, implement, gate, ship |
+| `/skel:issue <id> \| find <q>` | read, find or take a tracker issue | `workflows/task.md` |
+| `/skel:status` | one line per agent, open questions | `workflows/status.md` |
+| `/skel:inbox [<id> <answer>]` | list or answer agent questions | `workflows/question.md` |
+| `/skel:ship <id>` | the user's yes: PR and review loop | `workflows/ship.md` |
+| `/skel:drop <id>` | remove the task's agents and branches, set dropped | `workflows/drop.md` |
+| `/skel:handoff` | done / running / waiting / next | `workflows/handoff.md` |
+| `/skel:config [<key> <value> \| words]` | change settings via `skel config set` | `references/policy.md`, `references/models.md` |
+
 ## CLI (run it yourself; never tell the user to run it)
 - `skel config get|set <file>.<key> <value>`: validated; a bad value is refused.
 - `skel doctor`: fix every FAIL line.
