@@ -41,8 +41,9 @@ behavioral ones, and let a small model come close to a large one at a fraction o
   - Finished tasks go into sqlite-vec with local multilingual embeddings, plus keyword search.
   - New tasks start from similar past ones.
 - **Commands**
-  - `/skel:task`, `/skel:status`, `/skel:inbox`, `/skel:ship`.
+  - `/skel:task`, `/skel:issue`, `/skel:status`, `/skel:inbox`, `/skel:ship`, `/skel:drop`, `/skel:handoff`, `/skel:config`.
   - An inbox hook brings agents' questions into your session.
+- **CLI `skel`:** install, config, doctor and workspace setup. The orchestrator runs it too.
 - **Optional:** Delta, which syncs the agents' sessions to one sidebar with one thread per agent.
 
 ## Requirements
@@ -54,25 +55,41 @@ behavioral ones, and let a small model come close to a large one at a fraction o
 ## Install
 
 ```bash
-cd your-orchestrator-folder        # any folder you will run Claude Code in
-npx skel --dry-run                 # see every step first
-npx skel                           # install into ./.claude (or --global for ~/.claude)
+cd your-orchestrator-folder          # any folder you will run Claude Code in
+npx skel install --dry-run           # see every step first
+npx skel install                     # into ./.claude (or --global for ~/.claude)
+skel config set projects.projects '{"Shop":"shop-web"}'
+skel config set projects.repos '{"shop-web":"your-org/shop"}'
+skel workspace setup shop-web        # once per Coder workspace
+skel doctor                          # every line should say ok
 ```
 
-The installer:
-- copies the server to `./.skel/mcp` and builds the sandbox image;
-- writes `./.skel/config.json`;
-- adds the agents, the commands and the rules (imported from `./CLAUDE.md`);
+`skel install`:
+- copies the MCP server to `.skel/mcp` and builds the sandbox image;
+- writes the four config files;
+- renders the agents and adds the commands and the rules, imported from `./CLAUDE.md`;
 - registers both MCP servers and the inbox hook.
 
 With `--global` it does not edit your `~/.claude/CLAUDE.md`; it prints the one import line to add.
+Restart Claude Code in the folder, then run `/skel:task <issue id or description>`.
+`skel uninstall` removes it and keeps your config.
 
-Then:
-1. Edit `.skel/config.json`: map your projects to Coder workspaces and repos.
-2. Prepare each workspace once (see `docs/workflow.md`).
-3. Restart Claude Code in the folder, then run `/skel:task <issue id or description>`.
+## Configure
 
-Remove it with `npx skel --uninstall`.
+Settings live in four files in `SKEL_HOME` (`skel config path`):
+
+| File | What it holds |
+|---|---|
+| `projects.json` | which workspace and repo each project uses, and preview links |
+| `agents.json` | per role (skeleton, coder, tester, critic, gate, reviewer): runtime (`claude` or any CLI agent via `custom`), model, effort, on/off, extra prompt |
+| `tracker.json` | `linear`, `github` or `none`, and how pipeline steps map to tracker states |
+| `policy.json` | how far "go" ships (`pr` or `merge`), when status is posted, reply language and style, the agents' language |
+
+- **Change a setting:** `skel config set <file>.<key> <value>`. It validates and refuses a bad value.
+  Or say it in words with `/skel:config`, for example "coder on opus, high effort".
+- **Add instructions to a role:** put them in `.skel/prompts/<role>.md`.
+- **Add rules for one repo:** put them in `SKEL.md` at the repo's root; the coding agents read it.
+- **For an agent:** `skel describe` prints the guide the orchestrator agent itself reads.
 
 ## How to work with it
 
@@ -80,10 +97,11 @@ See [docs/workflow.md](docs/workflow.md).
 
 ## Status
 
-0.1, private. The backend is Coder only.
+0.1, private. The backend is Coder only. Agent runtimes are `claude` and `custom` (any CLI agent with
+a prompt-file flag). Trackers are Linear, GitHub Issues and none.
 
 Next:
-- a `local` backend (git worktrees and Claude on your own machine);
-- GitHub Issues as a tracker;
+- a `local` backend (git worktrees and agents on your own machine);
+- built-in Codex and Gemini runtimes, and a Jira tracker;
 - evals from strands-agents/evals for the gate metrics;
 - a public release.

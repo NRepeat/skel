@@ -3,9 +3,25 @@
   "version": "0.1.0",
   "description": "Skeleton-first coding pipeline for Claude Code: an orchestrator, quality gates, and skeleton / tester / coder agents in Coder workspaces",
   "type": "module",
-  "bin": { "skel": "bin/install.mjs" },
-  "files": ["bin", "mcp", "agents", "commands", "rules", "workspace", "config.example.json", "docs", "README.md"],
-  "scripts": { "test": "cd mcp && npm test" },
-  "engines": { "node": ">=22.6" },
+  "bin": {
+    "skel": "bin/skel.mjs"
+  },
+  "files": [
+    "bin",
+    "mcp",
+    "agents",
+    "commands",
+    "rules",
+    "workspace",
+    "examples",
+    "docs",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "cd mcp && npm test"
+  },
+  "engines": {
+    "node": ">=22.6"
+  },
   "license": "Apache-2.0"
 }

@@ -31,7 +31,7 @@ test('unknown methods are refused', async () => {
 
 test('the read-only door refuses every method that changes something', async () => {
   const { orch, orchRead } = await import('./orch.ts')
-  for (const m of ['run', 'skeleton', 'approve', 'skeletonUpdated', 'part', 'tests', 'testsReady', 'rework', 'feedback', 'review', 'ship', 'mergePr', 'clean', 'wait', 'answer', 'remember']) {
+  for (const m of ['run', 'skeleton', 'approve', 'skeletonUpdated', 'part', 'tests', 'testsReady', 'rework', 'feedback', 'review', 'ship', 'mergePr', 'setState', 'clean', 'wait', 'answer', 'remember']) {
     const r = await execute(`await orch.${m}({ workspace: 'x', id: 'A-1' })`, orchRead)
     assert.match(r.output, /does not exist/, m)
   }
@@ -79,6 +79,12 @@ test('policy: defaults fill in, bad values are refused, merge needs ship=merge',
     home({ [f]: bad })
     await assert.rejects(() => loadConfig(), msg)
   }
+  home({})
+  await assert.rejects(() => orch.issue({ id: 'A-1' }), /adapter is "none"/)
+  await assert.rejects(() => orch.issue({ id: 'a b; rm' }), /invalid issue id/)
+  home({ 'tracker.json': { adapter: 'github' } })
+  await assert.rejects(() => orch.setState({ id: 'o/r#1', step: 'deploy' }), /step must be one of/)
+  await assert.rejects(() => orch.issue({ id: 'ARG-1' }), /owner\/repo#123/)
   home({ 'agents.json': { coder: { runtime: 'custom', cmd: 'my-agent --prompt-file {prompt_file} -m {model}', model: 'gpt-5.6' }, critic: { enabled: false, prompt: 'Also check naming.' } } })
   const d = await loadConfig()
   assert.equal(d.agents.coder.runtime, 'custom')

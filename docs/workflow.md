@@ -6,26 +6,32 @@ prompt, the skeleton, and shipping the PR.
 
 ## 1. One-time setup
 
-1. **Install** in the folder you will run the orchestrator from: `npx skel`. See the README.
-2. **Map your projects** in `.skel/config.json`:
+1. **Install** in the folder you will run the orchestrator from: `npx skel install`. See the README.
+2. **Map your projects** in `.skel/projects.json`, or with `skel config set`:
    ```json
    {
-     "projects": { "Shop": { "storefront": "shop-storefront", "backend": "shop-backend" } },
-     "repos":    { "shop-storefront": "your-org/storefront", "shop-backend": "your-org/backend" },
-     "preview":  { "shop-storefront": "dev" }
+     "projects":    { "Shop": { "storefront": "shop-storefront", "backend": "shop-backend" } },
+     "repos":       { "shop-storefront": "your-org/storefront", "shop-backend": "your-org/backend" },
+     "preview":     { "shop-storefront": "dev" },
+     "preview_url": { "shop-storefront": "https://storefront-git-{branch_slug}-team.vercel.app" }
    }
    ```
    - A project maps to a workspace, or to `{repo label: workspace}` when it has several repos.
    - `preview` sets the base branch used when an issue has the `preview` label. `null` means agents
      must not start there.
-3. **Prepare each workspace once.** It needs a clone of its repo in `~`, Claude Code and `gh` (both
-   logged in), and the agent scripts:
-   ```bash
-   tar -C <skel>/workspace -c . | coder ssh <workspace> -- 'mkdir -p /tmp/skel && tar -C /tmp/skel -x && bash /tmp/skel/setup.sh'
-   ```
-4. **Optional: task memory.** It lives in a workspace named `orchestrator` (override with
+   - `preview_url` is the link the orchestrator hands you when a task is done.
+3. **Choose the tracker, agents and policy.**
+   - Tracker: `skel config set tracker.adapter linear` (or `github`), then `skel tracker key` for Linear.
+   - Models and effort per role go in `agents.json`. Any CLI agent works as a coder through
+     `runtime: custom` and `cmd: "my-agent --prompt-file {prompt_file}"`.
+   - How far "go" ships, the status rhythm and the reply language go in `policy.json`.
+   - You can also tell the orchestrator in words with `/skel:config`.
+4. **Prepare each workspace once.** It needs a clone of its repo in `~`, Claude Code and `gh` (both
+   logged in). Then run `skel workspace setup <workspace>`.
+5. **Optional: task memory.** It lives in a workspace named `orchestrator` (override with
    `ORCH_MEMORY_WORKSPACE`) and needs `fastembed` and `sqlite-vec`. Without it the orchestrator
    skips the "similar past tasks" step.
+6. Run `skel doctor`. Every line should say ok.
 
 ## 2. A task, step by step
 

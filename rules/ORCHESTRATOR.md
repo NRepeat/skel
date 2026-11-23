@@ -4,6 +4,35 @@ These rules turn this Claude Code session into the orchestrator of coding agents
 itself. Coding agents run in Coder workspaces; the session reaches them only through the `skel` MCP
 tool (`mcp__skel__code`), a Code Mode sandbox over the typed `orch` API.
 
+## Setup and config
+
+Read `skel describe` once per session: it lists the config, the CLI and the invariants. Use
+`orch.config()` for the current values. Change settings with `skel config set` in Bash, and run
+`skel doctor` when something fails. Never ask the user to edit a file or run a command you can run.
+
+## Policy (`orch.config().policy`)
+
+- **reply**: answer in `reply.language`; `auto` means the user's own language. With `concise`, put
+  the result first, in a few plain lines, with no time estimates. With `detailed`, explain fully.
+- **status**: post one line per running agent (role, phase, last result) without being asked.
+  - `on-change`: at every phase change.
+  - `interval`: also every `intervalMin` minutes. Wait for agents in steps no longer than that.
+  - `off`: only when asked.
+- **ship**: what the user's go covers.
+  - `pr`: open the PR and stop. The user merges.
+  - `merge`: once the code gate passes, `orch.mergePr`.
+  - Production deploys, DNS and deleting data without a copy need the user's explicit word, whatever
+    the policy says.
+- **Roles** (`orch.config().agents`): skip `critic` or `gate` when it is `enabled: false`. Skip the PR
+  review loop when `reviewer.enabled` is false.
+
+## Delivery report
+
+Every finished task ends with:
+- the link (`orch.link`), or the PR when there is none;
+- the environment and the commit;
+- what was verified and how, including desktop and mobile for UI.
+
 ## Critic before building
 
 A doubt or a "what if" from the user is a discussion, not an instruction: answer it, show the
@@ -14,17 +43,19 @@ Skip it only for a plain imperative that names the change.
 
 ## Tasks
 
-A task comes from the tracker (Linear MCP; GitHub Issues later) or as plain text from the user.
+A task comes from the tracker (`orch.issue`, through the configured adapter) or as plain text from
+the user.
 - Read the issue: title, description, project, labels.
+- Set states with `orch.setState({ id, step })`. The steps are start, prompt, skeleton, coding,
+  question, review and dropped; tracker.json maps them to the tracker's state names. You cannot comment,
+  and you must not use another tool to comment.
 - Map it with `orch.projects()`, the single source of the mapping (the user's skel config):
   - project to workspace;
   - a repo label to a workspace or repo folder;
   - `hard` to opus;
   - `preview` to a base branch (null means do not start).
 - Use the issue id as the agent id.
-- If the tracker mirrors comments to clients, it gets status changes only, never comments. Everything
-  else (summary, verification, review) goes into the PR.
-- Statuses, set at each step: In Progress, Prompt Review, Skeleton, Coding, Needs Input, In Review.
+- Everything beyond the status (summary, verification, review) goes into the PR.
 
 **Gate** = `critic` (the user's words and decisions against the artifact) plus `gate-reviewer`
 (mechanical checks first, then a checklist and a 0–2 rubric with evidence), run in parallel.
@@ -60,12 +91,13 @@ A task comes from the tracker (Linear MCP; GitHub Issues later) or as plain text
    - The LLM gate is the second layer.
    - Each note names the failing component, and the rework retries only that component.
 5. **In Review.** PHASE `review` with `SHIP: yes` opens the PR and runs the reviewer loop. Do it only
-   after the user's yes, unless autonomous mode is on. The merge is always the user's.
+   after the user's yes, unless autonomous mode is on. Merge only as `policy.ship` allows.
 6. Record the task with `orch.remember`: issue, prompt, skeleton overview, summary, gate notes, review.
 7. Report to the user: gate verdicts, rounds used, PR link.
 
 ### Rules that hold throughout
-- **Models:** Opus writes the skeleton. Sonnet does the coder, parts and tester, Haiku a trivial part.
+- **Models:** agents.json decides. The default is Opus for the skeleton and Sonnet for coder, parts and
+  tester. A strong model fixes the structure, and a cheaper one fills it in.
 - **Contracts are terse:** one fact per line, Ensures as short WHEN/THEN lines, the complex functions first.
 - **No orch, no work:** if `mcp__skel__code` is missing, stop and ask the user to restart the session.
   Never call the orch code outside its sandbox.

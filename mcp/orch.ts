@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { checkId, trackers } from './tracker.ts'
 
 const run = promisify(execFile)
 
@@ -29,6 +30,15 @@ declare const orch: {
   config(): Promise<{ projects: Record<string, unknown>; repos: Record<string, unknown>; preview_url?: Record<string, string>; policy: { ship: 'pr' | 'merge'; status: { mode: 'on-change' | 'interval' | 'off'; intervalMin: number }; reply: { language: string; style: 'concise' | 'detailed' }; agentLanguage: string }; [k: string]: unknown }>
   /** Same as config(); kept for older prompts. */
   projects(): Promise<Record<string, unknown>>
+  /** Read an issue through the configured tracker adapter (linear | github: owner/repo#123 | none). */
+  issue(input: { id: string }): Promise<{ id: string; title: string; description: string; project: string | null; labels: string[]; state: string; url: string }>
+  /**
+   * Move an issue to the tracker state mapped to a pipeline step in tracker.json:
+   * start | prompt | skeleton | coding | question | review | dropped. There is no way to comment.
+   */
+  setState(input: { id: string; step: string }): Promise<string>
+  /** Search issues in the tracker. */
+  findIssues(input: { query: string; limit?: number }): Promise<{ id: string; title: string; state: string; project: string | null }[]>
   /** The delivery link for a task from config.preview_url[workspace] ({id} {branch} {branch_slug} {pr}), or null. */
   link(input: { workspace: string; id: string; pr?: number }): Promise<string | null>
   /** Merge the task's verified PR (squash, delete branch). Only when config.policy.ship is 'merge' AND the user said go. Never deploys to prod. */
@@ -464,6 +474,24 @@ export const orch: Record<string, (input?: any) => Promise<unknown>> = {
       .replaceAll('{pr}', pr === undefined ? '' : String(pr))
   },
 
+  async issue({ id }) {
+    const { tracker } = await loadConfig()
+    return trackers[tracker.adapter]().get(checkId(id))
+  },
+
+  async setState({ id, step }) {
+    const { tracker } = await loadConfig()
+    if (typeof step !== 'string' || !(step in tracker.states)) throw new Error(`step must be one of: ${Object.keys(tracker.states).join(', ')}`)
+    return trackers[tracker.adapter]().setState(checkId(id), tracker.states[step])
+  },
+
+  async findIssues({ query, limit = 20 }) {
+    if (typeof query !== 'string' || !query.trim()) throw new Error('query is empty')
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('limit must be 1..100')
+    const { tracker } = await loadConfig()
+    return trackers[tracker.adapter]().find(query, limit)
+  },
+
   async mergePr({ workspace, id }) {
     const { policy } = await loadConfig()
     if (policy.ship !== 'merge') throw new Error(`policy.ship is "${policy.ship}": merging is the user's; set policy.ship to "merge" to allow it`)
@@ -752,7 +780,7 @@ ${verifyRule(id)}\n`,
 }
 
 /** The read-only door (MCP `orch-read`, for reviewers): these methods and nothing else. */
-const READ = ['workspaces', 'projects', 'config', 'link', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads', 'similar'] as const
+const READ = ['workspaces', 'projects', 'config', 'link', 'issue', 'findIssues', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads', 'similar'] as const
 export const orchRead: typeof orch = Object.fromEntries(READ.map((m) => [m, orch[m]]))
 
 export const ORCH_READ_TYPES = `
