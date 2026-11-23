@@ -1,5 +1,5 @@
 {
-  "_note": "Maps your tracker's projects to Coder workspaces. The installer copies this to ~/.skel/config.json (or ./.skel/config.json with --local); edit it there.",
+  "_note": "Your tracker's projects -> Coder workspaces -> repos. `skel init` copies this to ~/.skel/ (or ./.skel/); edit it there or with `skel config set projects.<path> <value>`.",
   "projects": {
     "Demo": "demo-app",
     "Shop": {
@@ -24,5 +24,8 @@
     "shop-backend": {
       "worker": "~/worker"
     }
+  },
+  "preview_url": {
+    "shop-storefront": "https://storefront-git-{branch_slug}-your-team.vercel.app"
   }
 }

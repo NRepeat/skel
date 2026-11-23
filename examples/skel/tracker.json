@@ -1,0 +1,14 @@
+{
+  "_note": "adapter: linear (key in env SKEL_LINEAR_API_KEY or the macOS Keychain item skel-linear-api-key) | github (uses the logged-in gh CLI; states become labels skel:<state>) | none (tasks come as plain text). comments: false means status changes only — trackers often mirror comments to clients.",
+  "adapter": "none",
+  "comments": false,
+  "states": {
+    "start": "In Progress",
+    "prompt": "Prompt Review",
+    "skeleton": "Skeleton",
+    "coding": "Coding",
+    "question": "Needs Input",
+    "review": "In Review",
+    "dropped": "Backlog"
+  }
+}

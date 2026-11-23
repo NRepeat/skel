@@ -17,12 +17,22 @@ declare const orch: {
   /** Coder workspaces (one per client repo) and their state. */
   workspaces(): Promise<Workspace[]>
   /**
-   * How a Linear issue maps to a run: projects (Linear project -> workspace, or {repo label ->
-   * workspace} for multi-repo projects, first entry = default), repos (workspace -> GitHub repo),
-   * labels (hard -> opus, preview -> base from preview[workspace], null = do not start),
-   * repo_dirs (workspace -> {repo label -> folder in ~}).
+   * The user's config: projects (tracker project -> workspace, or {repo label -> workspace} for
+   * multi-repo projects, first entry = default), repos (workspace -> GitHub repo), labels (hard -> opus,
+   * preview -> base from preview[workspace], null = do not start), repo_dirs (workspace -> {repo label ->
+   * folder in ~}), preview_url (workspace -> link template), and policy:
+   *   ship: 'pr' (stop at the PR) | 'merge' (on the user's go, mergePr() a verified PR; prod stays manual)
+   *   status: { mode: 'on-change' | 'interval' | 'off', intervalMin } — when to post agent status unasked
+   *   reply: { language: 'auto' | <name>, style: 'concise' | 'detailed' } — how to answer the user
+   *   agentLanguage — what agents write comments, commits, PRs and summaries in (passed to every run)
    */
+  config(): Promise<{ projects: Record<string, unknown>; repos: Record<string, unknown>; preview_url?: Record<string, string>; policy: { ship: 'pr' | 'merge'; status: { mode: 'on-change' | 'interval' | 'off'; intervalMin: number }; reply: { language: string; style: 'concise' | 'detailed' }; agentLanguage: string }; [k: string]: unknown }>
+  /** Same as config(); kept for older prompts. */
   projects(): Promise<Record<string, unknown>>
+  /** The delivery link for a task from config.preview_url[workspace] ({id} {branch} {branch_slug} {pr}), or null. */
+  link(input: { workspace: string; id: string; pr?: number }): Promise<string | null>
+  /** Merge the task's verified PR (squash, delete branch). Only when config.policy.ship is 'merge' AND the user said go. Never deploys to prod. */
+  mergePr(input: { workspace: string; id: string }): Promise<string>
   /** Agents started in a workspace. session=false: the Claude session has ended. */
   agents(input: { workspace: string }): Promise<Agent[]>
   /**
@@ -129,8 +139,8 @@ declare const orch: {
   threads(input?: { limit?: number }): Promise<{ id: string; name: string; created: string }[]>
   /** Push the agent's branch and open a PR. Only after the user said yes in the conversation. Refuses unless summary() is verified. */
   ship(input: { workspace: string; id: string }): Promise<string>
-  /** Archive and remove the agent. Refuses while it has unshipped commits. */
-  clean(input: { workspace: string; id: string }): Promise<string>
+  /** Archive and remove the agent. Refuses while it has unshipped commits, unless force (the user dropped the task; the archive stays). */
+  clean(input: { workspace: string; id: string; force?: boolean }): Promise<string>
 }
 `
 
@@ -185,7 +195,7 @@ export const verifyRule = (id: string) => `
 ## Verification (mandatory, user rule)
 Before you write summary.md, prove the change works:
 - Logic: run the affected tests; when the logic is testable, add a test that fails without your change and passes with it.
-- Anything visible in a browser: start the dev server on a free port, open the changed page with chrome-devtools, check the behaviour and that the console has no new errors, and save screenshots to /home/coder/.agents/${id}/verify/.
+- Anything visible in a browser: start the dev server on a free port, open the changed page with chrome-devtools, check the behaviour and that the console has no new errors, and save screenshots to /home/coder/.agents/${id}/verify/. Check it at desktop AND mobile width (375px), look for flicker on reload, overflow and layout shift, and compare it with the reference the task names (design, old screen, sibling page).
 - Erosion of the source files you changed: the cyclomatic complexity (CC) of every function in them, then erosion = sum of CC over functions with CC > 10, divided by the sum of CC over all of them. TypeScript/JS: \`npx eslint --rule '{"complexity":["warn",0]}' -f json <files>\` reports each function's CC; Go: \`gocyclo -over 0 <files>\`. Report "erosion: X% (CC>10: <function names>)". If neither tool runs, say so.
 summary.md MUST contain a section "## Verification" that lists every check: the exact command or URL, and its result (pass/fail counts, exit code, what the screenshot shows). If something could not be verified, say so there with the reason. Never claim it works without evidence — work without this section is sent back.`
 
@@ -290,8 +300,11 @@ come from the contract, never from code.
 /** Appended to every task: questions and access needs go to the user through question.md, never guessed. */
 export const askRule = (id: string) => `
 ## Questions and access (user rule)
-If you need a decision only the user can make, or access you do not have (a secret, an account, a service,
-a permission), do not guess and do not work around it. Write /home/coder/.agents/${id}/question.md:
+Before you ask for access or say you have none, check what you already have: env files in the worktree,
+ssh keys in ~/.ssh, your MCP servers, CLIs that are logged in (gh, coder), and docs in the repo. Never ask
+the user to run a command you can run yourself.
+If you still need a decision only the user can make, or access you do not have (a secret, an account, a
+service, a permission), do not guess and do not work around it. Write /home/coder/.agents/${id}/question.md:
     kind: question | access
     <the question in one or two plain sentences, with what you found that led to it>
     options:
@@ -308,6 +321,76 @@ export function isVerified(summary: string | null): boolean {
 
 /** A file in the workspace's home, or null when it does not exist. */
 const read = (workspace: string, path: string) => ssh(workspace, ['cat', path]).catch(() => null)
+
+/**
+ * The user's config: a directory (SKEL_HOME, default ~/.skel; the installer and `skel config` write it,
+ * this package never ships it) with four files, each optional except projects.json:
+ *   projects.json  projects -> workspaces -> repos, labels, preview, repo_dirs, preview_url
+ *   agents.json    role (skeleton | coder | tester) -> { runtime: claude | custom, model, effort, cmd }
+ *   tracker.json   { adapter: linear | github | none, comments: false, states: {step -> tracker state} }
+ *   policy.json    ship, status, reply, agentLanguage (see DEFAULT_POLICY)
+ */
+export const DEFAULT_POLICY = {
+  ship: 'pr', // 'pr': stop at the PR | 'merge': on the user's go, merge a verified PR (prod deploys stay manual)
+  status: { mode: 'on-change', intervalMin: 15 }, // 'on-change' | 'interval' | 'off'
+  reply: { language: 'auto', style: 'concise' }, // language of replies to the user ('auto' = theirs); 'concise' | 'detailed'
+  agentLanguage: 'English', // what coding agents write code comments, commits, PRs and summaries in
+}
+type AgentRole = 'skeleton' | 'coder' | 'tester' | 'critic' | 'gate' | 'reviewer'
+type AgentConf = { runtime: 'claude' | 'custom'; model: string; effort?: string; cmd?: string; enabled: boolean; prompt?: string }
+// Coding agents (skeleton, coder, tester) run in workspaces; critic and gate are the orchestrator's
+// subagents; reviewer reviews the PR. Each takes extra instructions: `prompt` here, the file
+// <SKEL_HOME>/prompts/<role>.md, and for coding agents also SKEL.md at the repo root.
+// Skeleton Coding (Fig. 5): a strong model writes the structure, a cheaper one fills it in.
+export const DEFAULT_AGENTS: Record<AgentRole, AgentConf> = {
+  skeleton: { runtime: 'claude', model: 'opus', effort: 'high', enabled: true },
+  coder: { runtime: 'claude', model: 'sonnet', enabled: true },
+  tester: { runtime: 'claude', model: 'sonnet', enabled: true },
+  critic: { runtime: 'claude', model: 'sonnet', enabled: true },
+  gate: { runtime: 'claude', model: 'sonnet', enabled: true },
+  reviewer: { runtime: 'claude', model: 'opus', enabled: true },
+}
+const CODING_ROLES = ['skeleton', 'coder', 'tester'] as const
+export const DEFAULT_TRACKER = {
+  adapter: 'none', // 'linear' | 'github' | 'none' (tasks come as plain text)
+  comments: false, // false: status changes only (many trackers mirror comments to clients)
+  states: { start: 'In Progress', prompt: 'Prompt Review', skeleton: 'Skeleton', coding: 'Coding', question: 'Needs Input', review: 'In Review', dropped: 'Backlog' },
+}
+export const skelHome = () => process.env.SKEL_HOME ?? join(homedir(), '.skel')
+
+export async function loadConfig(): Promise<any> {
+  const home = skelHome()
+  const file = async (f: string, required = false) => {
+    const text = await readFile(join(home, f), 'utf8').catch(() => {
+      if (required) throw new Error(`no ${f} in ${home}: run \`skel init\` or set SKEL_HOME`)
+      return '{}'
+    })
+    const { _note, ...v } = JSON.parse(text)
+    return v
+  }
+  const [projects, agentsFile, trackerFile, policyFile] = await Promise.all([file('projects.json', true), file('agents.json'), file('tracker.json'), file('policy.json')])
+  const policy = { ...DEFAULT_POLICY, ...policyFile, status: { ...DEFAULT_POLICY.status, ...policyFile.status }, reply: { ...DEFAULT_POLICY.reply, ...policyFile.reply } }
+  if (!['pr', 'merge'].includes(policy.ship)) throw new Error(`policy.ship must be "pr" or "merge"`)
+  if (!['on-change', 'interval', 'off'].includes(policy.status.mode)) throw new Error('policy.status.mode must be on-change, interval or off')
+  if (typeof policy.agentLanguage !== 'string' || !/^[A-Za-z][A-Za-z ()-]{1,30}$/.test(policy.agentLanguage)) throw new Error('policy.agentLanguage must be a language name')
+  const agents = {} as Record<AgentRole, AgentConf>
+  for (const role of Object.keys(DEFAULT_AGENTS) as AgentRole[]) {
+    const a = { ...DEFAULT_AGENTS[role], ...agentsFile[role] }
+    if (!['claude', 'custom'].includes(a.runtime)) throw new Error(`agents.${role}.runtime must be claude or custom`)
+    if (a.effort !== undefined && !['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(a.effort)) throw new Error(`agents.${role}.effort must be low|medium|high|xhigh|max`)
+    if (a.runtime === 'custom' && (typeof a.cmd !== 'string' || !a.cmd.includes('{prompt_file}') || /[\n\r]/.test(a.cmd))) throw new Error(`agents.${role}.cmd must be one line with {prompt_file}`)
+    if (typeof a.enabled !== 'boolean') throw new Error(`agents.${role}.enabled must be true or false`)
+    if (CODING_ROLES.includes(role as any) && !a.enabled) throw new Error(`agents.${role} cannot be disabled; it is part of the pipeline`)
+    if (a.prompt !== undefined && typeof a.prompt !== 'string') throw new Error(`agents.${role}.prompt must be a string`)
+    // The user's prompt file for the role joins the inline prompt.
+    const extra = await readFile(join(home, 'prompts', `${role}.md`), 'utf8').catch(() => '')
+    a.prompt = [a.prompt, extra.trim()].filter(Boolean).join('\n\n') || undefined
+    agents[role] = a
+  }
+  const tracker = { ...DEFAULT_TRACKER, ...trackerFile, states: { ...DEFAULT_TRACKER.states, ...trackerFile.states } }
+  if (!['linear', 'github', 'none'].includes(tracker.adapter)) throw new Error('tracker.adapter must be linear, github or none')
+  return { ...projects, agents, tracker, policy }
+}
 
 /** Task memory (memory.py, sqlite-vec) lives in one Coder workspace, `orchestrator` unless configured. */
 const MEMORY_WS = process.env.ORCH_MEMORY_WORKSPACE ?? 'orchestrator'
@@ -368,11 +451,28 @@ export const orch: Record<string, (input?: any) => Promise<unknown>> = {
     return list.map((w: any) => ({ name: w.name, status: w.latest_build.status, outdated: w.outdated }))
   },
 
-  // The mapping lives in the user's config (SKEL_CONFIG, written by the installer), never in this package.
-  async projects() {
-    const path = process.env.SKEL_CONFIG ?? join(homedir(), '.skel/config.json')
-    const { _note, ...map } = JSON.parse(await readFile(path, 'utf8').catch(() => { throw new Error(`no config at ${path}: run the installer or set SKEL_CONFIG`) }))
-    return map
+  projects: () => loadConfig(),
+  config: () => loadConfig(),
+
+  async link({ workspace, id, pr }) {
+    name('workspace', workspace)
+    name('id', id)
+    if (pr !== undefined && (!Number.isInteger(pr) || pr <= 0)) throw new Error('pr must be a positive integer')
+    const template = ((await loadConfig()).preview_url ?? {})[workspace]
+    if (typeof template !== 'string') return null
+    return template.replaceAll('{id}', id).replaceAll('{branch}', `agent/${id}`).replaceAll('{branch_slug}', `agent-${id}`.toLowerCase())
+      .replaceAll('{pr}', pr === undefined ? '' : String(pr))
+  },
+
+  async mergePr({ workspace, id }) {
+    const { policy } = await loadConfig()
+    if (policy.ship !== 'merge') throw new Error(`policy.ship is "${policy.ship}": merging is the user's; set policy.ship to "merge" to allow it`)
+    const dir = `.agents/${name('id', id)}`
+    if (!isVerified(await read(workspace, `${dir}/summary.md`))) throw new Error(`${id} is not verified; merge refused`)
+    const repo = (await read(workspace, `${dir}/repo`))?.trim()
+    if (!repo || !/^\/home\/coder\/[A-Za-z0-9._/-]+$/.test(repo)) throw new Error(`${id}: unknown repo dir`)
+    // Positional parameters, not interpolation: the script text is fixed.
+    return ssh(workspace, ['sh', '-c', 'cd "$1" && gh pr merge "$2" --squash --delete-branch', 'merge', repo, `agent/${id}`])
   },
 
   async agents({ workspace }) {
@@ -385,19 +485,30 @@ export const orch: Record<string, (input?: any) => Promise<unknown>> = {
 
   // `rule` is internal (skeleton() passes skeletonRule). Sandbox input is JSON, so it can never carry
   // a function: anything else falls back to the verification rule.
-  async run({ workspace, id, task, repo, base, model, rule }) {
+  async run({ workspace, id, task, repo, base, model, role = 'coder', rule }) {
     if (typeof rule !== 'function') rule = verifyRule
     if (typeof task !== 'string' || !task.trim()) throw new Error('task is empty')
+    if (!['coder', 'skeleton', 'tester'].includes(role)) throw new Error('role must be coder, skeleton or tester')
+    const { policy, agents } = await loadConfig().catch(() => ({ policy: DEFAULT_POLICY, agents: DEFAULT_AGENTS }))
+    const agent = { ...DEFAULT_AGENTS[role as AgentRole], ...agents[role] }
     const env = [] as string[]
     if (repo !== undefined) env.push(`AGENT_REPO_DIR=/home/coder/${name('repo', repo)}`)
     if (base !== undefined) {
       if (typeof base !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(base)) throw new Error(`invalid base: ${JSON.stringify(base)}`)
       env.push(`AGENT_BASE=${base}`)
     }
-    if (model !== undefined) {
-      if (!['sonnet', 'opus', 'haiku'].includes(model)) throw new Error('model must be sonnet, opus or haiku')
-      env.push(`AGENT_MODEL=${model}`)
-    }
+    // An explicit model (the `hard` label) wins over the role's model from agents.json.
+    const m = model ?? agent.model
+    if (agent.runtime === 'claude' && !/^(sonnet|opus|haiku|claude-[a-z0-9.-]+)$/.test(m)) throw new Error('model must be sonnet, opus or haiku (or a claude-* id)')
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,60}$/.test(m)) throw new Error(`invalid model: ${JSON.stringify(m)}`)
+    env.push(`AGENT_MODEL=${m}`, `AGENT_RUNTIME=${agent.runtime}`, `AGENT_LANGUAGE=${policy.agentLanguage}`)
+    if (agent.effort) env.push(`AGENT_EFFORT=${agent.effort}`)
+    if (agent.runtime === 'custom') env.push(`AGENT_CMD=${agent.cmd}`)
+    // Decorators: the user's instructions for this role, and the repo's own SKEL.md.
+    const decor = `
+## Project instructions
+If the repository has SKEL.md at its root, read it before you start and follow it; it is the team's rules for agents.${agent.prompt ? `\n\nFrom the user's skel config (role ${role}):\n${agent.prompt}` : ''}`
+    task = task.trimEnd() + '\n' + decor
     // The task text travels on stdin only, never on the remote command line.
     return ssh(workspace, ['env', ...env, 'agent-run', name('id', id)], task.trimEnd() + '\n' + rule(id) + '\n' + askRule(id))
   },
@@ -406,7 +517,7 @@ export const orch: Record<string, (input?: any) => Promise<unknown>> = {
   // can switch back to that thread to change it later, and the coder builds on a branch it never rewrites.
   // User rule: Opus writes the skeleton; with a detailed skeleton Sonnet/Haiku implement it within a few
   // points of Opus at a fraction of the cost (Skeleton Coding, Fig. 5). run()/approve()/part() stay sonnet.
-  skeleton: async (input) => orch.run({ ...input, model: input?.model ?? 'opus', id: `${name('id', input?.id)}-skeleton`, rule: skeletonRule }),
+  skeleton: async (input) => orch.run({ ...input, role: 'skeleton', id: `${name('id', input?.id)}-skeleton`, rule: skeletonRule }),
 
   async approve({ workspace, id, task, parts, repo, base, model }) {
     name('id', id)
@@ -470,7 +581,7 @@ ${notes?.trim() ? `\nNotes from the orchestrator:\n${notes.trim()}\n` : ''}`
 ## The approved skeleton
 The skeleton is approved on the local branch ${skeleton} (commit ${commit}). Before anything else run
 \`git reset --hard ${skeleton}\` in your worktree: your branch is new, and this puts the skeleton under it.` : task
-    return orch.run({ workspace, id: `${id}-tests`, task: text, repo, base, model, rule: () => testsRule(id, skeleton) })
+    return orch.run({ workspace, id: `${id}-tests`, task: text, repo, base, model, role: 'tester', rule: () => testsRule(id, skeleton) })
   },
 
   async testsReady({ workspace, id }) {
@@ -634,11 +745,14 @@ ${verifyRule(id)}\n`,
       throw new Error(`${id} is not verified: summary.md has no "## Verification" with evidence — rework() it first`)
     return ssh(workspace, ['agent-ship', id])
   },
-  clean: ({ workspace, id }) => ssh(workspace, ['agent-clean', name('id', id)]),
+  async clean({ workspace, id, force }) {
+    if (force !== undefined && typeof force !== 'boolean') throw new Error('force must be a boolean')
+    return ssh(workspace, ['agent-clean', name('id', id), ...(force ? ['--force'] : [])])
+  },
 }
 
 /** The read-only door (MCP `orch-read`, for reviewers): these methods and nothing else. */
-const READ = ['workspaces', 'projects', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads', 'similar'] as const
+const READ = ['workspaces', 'projects', 'config', 'link', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads', 'similar'] as const
 export const orchRead: typeof orch = Object.fromEntries(READ.map((m) => [m, orch[m]]))
 
 export const ORCH_READ_TYPES = `

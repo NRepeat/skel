@@ -31,11 +31,60 @@ test('unknown methods are refused', async () => {
 
 test('the read-only door refuses every method that changes something', async () => {
   const { orch, orchRead } = await import('./orch.ts')
-  for (const m of ['run', 'skeleton', 'approve', 'skeletonUpdated', 'part', 'tests', 'testsReady', 'rework', 'feedback', 'review', 'ship', 'clean', 'wait', 'answer', 'remember']) {
+  for (const m of ['run', 'skeleton', 'approve', 'skeletonUpdated', 'part', 'tests', 'testsReady', 'rework', 'feedback', 'review', 'ship', 'mergePr', 'clean', 'wait', 'answer', 'remember']) {
     const r = await execute(`await orch.${m}({ workspace: 'x', id: 'A-1' })`, orchRead)
     assert.match(r.output, /does not exist/, m)
   }
   assert.equal(orchRead.diff, orch.diff)
+})
+
+test('policy: defaults fill in, bad values are refused, merge needs ship=merge', async () => {
+  const { writeFileSync, mkdtempSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { orch, loadConfig } = await import('./orch.ts')
+  // A fresh SKEL_HOME directory per case: projects.json is required, the other files are optional.
+  const home = (files: Record<string, unknown>) => {
+    const d = mkdtempSync(join(tmpdir(), 'skel-'))
+    for (const [f, v] of Object.entries({ 'projects.json': { projects: {}, repos: {} }, ...files })) writeFileSync(join(d, f), JSON.stringify(v))
+    process.env.SKEL_HOME = d
+  }
+  home({ 'projects.json': { projects: {}, repos: {}, preview_url: { 'demo-app': 'https://{branch_slug}.demo.dev/?pr={pr}' } }, 'policy.json': { reply: { language: 'ru' } } })
+  const c = await loadConfig()
+  assert.equal(c.policy.ship, 'pr')
+  assert.equal(c.policy.reply.language, 'ru')
+  assert.equal(c.policy.reply.style, 'concise')
+  assert.equal(c.policy.status.mode, 'on-change')
+  assert.equal(c.policy.agentLanguage, 'English')
+  assert.equal(c.agents.skeleton.model, 'opus')
+  assert.equal(c.agents.coder.model, 'sonnet')
+  assert.equal(c.agents.critic.enabled, true)
+  assert.equal(c.agents.gate.enabled, true)
+  assert.equal(c.agents.reviewer.enabled, true)
+  assert.equal(c.tracker.adapter, 'none')
+  assert.equal(c.tracker.comments, false)
+  assert.equal(await orch.link({ workspace: 'demo-app', id: 'A-1', pr: 7 }), 'https://agent-a-1.demo.dev/?pr=7')
+  assert.equal(await orch.link({ workspace: 'other', id: 'A-1' }), null)
+  await assert.rejects(() => orch.mergePr({ workspace: 'demo-app', id: 'A-1' }), /policy.ship is "pr"/)
+  for (const [f, bad, msg] of [
+    ['policy.json', { ship: 'deploy' }, /policy\.ship/],
+    ['policy.json', { status: { mode: 'always' } }, /policy\.status/],
+    ['policy.json', { agentLanguage: 'en; rm -rf' }, /policy\.agentLanguage/],
+    ['agents.json', { coder: { runtime: 'vim' } }, /agents\.coder\.runtime/],
+    ['agents.json', { coder: { effort: 'insane' } }, /agents\.coder\.effort/],
+    ['agents.json', { coder: { runtime: 'custom', cmd: 'x' } }, /agents\.coder\.cmd/],
+    ['agents.json', { critic: { enabled: 'yes' } }, /agents\.critic\.enabled/],
+    ['tracker.json', { adapter: 'trello' }, /tracker\.adapter/],
+  ] as const) {
+    home({ [f]: bad })
+    await assert.rejects(() => loadConfig(), msg)
+  }
+  home({ 'agents.json': { coder: { runtime: 'custom', cmd: 'my-agent --prompt-file {prompt_file} -m {model}', model: 'gpt-5.6' }, critic: { enabled: false, prompt: 'Also check naming.' } } })
+  const d = await loadConfig()
+  assert.equal(d.agents.coder.runtime, 'custom')
+  assert.equal(d.agents.critic.enabled, false)
+  assert.equal(d.agents.critic.prompt, 'Also check naming.')
+  delete process.env.SKEL_HOME
 })
 
 test('orch rejects bad input before touching Coder', async () => {
@@ -100,16 +149,18 @@ test('the skeleton rule asks for structure only; implementing carries the verifi
     assert.ok(verifyRule('A-1').includes(part), `verify rule mentions ${part}`)
 })
 
-test('Opus writes the skeleton unless the caller picks a model; the coder stays on the sonnet default', async () => {
-  const { orch } = await import('./orch.ts')
+test('skeleton runs in the skeleton role (Opus by default), unless the caller picks a model; the coder defaults to Sonnet', async () => {
+  const { orch, DEFAULT_AGENTS } = await import('./orch.ts')
   const seen: unknown[] = []
   const run = orch.run
-  orch.run = async (input) => { seen.push(input.model); return 'ok' }
+  orch.run = async (input) => { seen.push([input.role, input.model]); return 'ok' }
   try {
     await orch.skeleton({ workspace: 'w', id: 'A-1', task: 't' })
     await orch.skeleton({ workspace: 'w', id: 'A-1', task: 't', model: 'sonnet' })
   } finally { orch.run = run }
-  assert.deepEqual(seen, ['opus', 'sonnet'])
+  assert.deepEqual(seen, [['skeleton', undefined], ['skeleton', 'sonnet']])
+  assert.equal(DEFAULT_AGENTS.skeleton.model, 'opus')
+  assert.equal(DEFAULT_AGENTS.coder.model, 'sonnet')
 })
 
 test('the coder treats the skeleton branch as the fixed reference', async () => {
@@ -120,12 +171,14 @@ test('the coder treats the skeleton branch as the fixed reference', async () => 
     assert.ok(r.includes(part), `implement rule mentions ${part}`)
 })
 
-test('projects() reads the user config; the example maps every project to a workspace with a repo', async () => {
-  process.env.SKEL_CONFIG = new URL('../config.example.json', import.meta.url).pathname
+test('the shipped examples load, and map every project to a workspace with a repo', async () => {
+  process.env.SKEL_HOME = new URL('../examples/skel', import.meta.url).pathname
   const { orch } = await import('./orch.ts')
-  const { projects, repos } = await orch.projects() as any
+  const { projects, repos, agents, tracker, policy } = await orch.config() as any
   const workspaces = Object.values(projects).flatMap((v: any) => typeof v === 'string' ? [v] : Object.values(v))
   for (const w of workspaces) assert.ok(repos[w], `repo for ${w}`)
+  assert.ok(agents.skeleton && agents.critic && tracker.states && policy.ship)
+  delete process.env.SKEL_HOME
 })
 
 test('only a summary with verification evidence counts as verified', async () => {

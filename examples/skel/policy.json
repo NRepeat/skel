@@ -1,0 +1,7 @@
+{
+  "_note": "ship: pr (stop at the PR) | merge (on your go, merge a verified PR; production deploys always need your word). status.mode: on-change | interval | off. reply.language: auto (your language) or a name; reply.style: concise | detailed. agentLanguage: what coding agents write comments, commits, PRs and summaries in.",
+  "ship": "pr",
+  "status": { "mode": "on-change", "intervalMin": 15 },
+  "reply": { "language": "auto", "style": "concise" },
+  "agentLanguage": "English"
+}

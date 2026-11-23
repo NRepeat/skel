@@ -115,9 +115,9 @@ You are an autonomous software engineering agent. Task: $issue.
 You work in the git worktree $wt on branch $branch (base: $base). Do not touch the main clone $repo.
 A human may attach to this session at any time and message you — answer them.
 
-LANGUAGE: work and write ONLY in English — code comments, commit messages, the summary, PR text,
-questions, notes. Do this even when the task, the codebase docs, or the human write in another language.
-User-facing UI strings stay in whatever language the product/design requires.
+LANGUAGE: work and write ONLY in ${AGENT_LANGUAGE:-English} — code comments, commit messages, the summary,
+PR text, questions, notes. Do this even when the task, the codebase docs, or the human write in another
+language. User-facing UI strings stay in whatever language the product/design requires.
 
 Workflow:
 1. Understand the task and the code. Install dependencies in this worktree if needed (e.g. pnpm install).
@@ -147,8 +147,32 @@ UI hint text (user rule): do NOT add any new hint/helper/explanatory text to the
 If the task is unclear or you hit a blocker, follow the No questions rule: take the safest option and record it under "Decisions".
 EOF
 
-model=${AGENT_MODEL:-sonnet}  # coder: Sonnet; dispatcher passes AGENT_MODEL=opus for label `hard`
+model=${AGENT_MODEL:-sonnet}    # set per role by orch from agents.json
+effort=${AGENT_EFFORT:-}         # low | medium | high | xhigh | max; empty = the agent's default
+runtime=${AGENT_RUNTIME:-claude} # claude | custom (AGENT_CMD with {prompt_file} {model} {effort})
+[[ $effort =~ ^(|low|medium|high|xhigh|max)$ ]] || die "AGENT_EFFORT: low|medium|high|xhigh|max"
 echo "$model" > "$state/model"
+cat "$state/rules.md" "$state/task.md" > "$state/prompt.md"  # one file for runtimes without a system prompt
+
+# Claude settings for this agent: the workspace defaults plus the role's effort
+python3 - "$state/settings.json" "$effort" <<'PY'
+import json, os, sys
+base = "/etc/agent-claude-settings.json"
+s = json.load(open(base)) if os.path.exists(base) else {}
+if sys.argv[2]: s["effortLevel"] = sys.argv[2]
+json.dump(s, open(sys.argv[1], "w"))
+PY
+
+case $runtime in
+  claude) launch='claude --dangerously-skip-permissions --model "$model" "${mcp[@]}" --settings "$state/settings.json" --append-system-prompt "$(cat "$state/rules.md")" "$(cat "$state/task.md")"' ;;
+  custom)
+    [[ -n ${AGENT_CMD:-} ]] || die "AGENT_RUNTIME=custom needs AGENT_CMD"
+    cmd=${AGENT_CMD//\{prompt_file\}/$state/prompt.md}; cmd=${cmd//\{model\}/$model}; cmd=${cmd//\{effort\}/$effort}
+    launch=$cmd ;;
+  *) die "unknown AGENT_RUNTIME: $runtime (claude | custom)" ;;
+esac
+printf '%s\n' "$launch" > "$state/launch"
+
 cat > "$state/run.sh" <<EOF
 #!/usr/bin/env bash
 cd "$wt"
@@ -157,10 +181,10 @@ mcp=(); [[ -f /etc/agent-mcp.json ]] && mcp=(--mcp-config /etc/agent-mcp.json)
 ex="\$(git rev-parse --git-common-dir)/info/exclude"; grep -qx '.codegraph/' "\$ex" 2>/dev/null || echo '.codegraph/' >> "\$ex"
 command -v codegraph >/dev/null && { codegraph init -i >/dev/null 2>&1 || true; }
 export AGENT_STATE_DIR="$state"
-st=(); [[ -f /etc/agent-claude-settings.json ]] && st=(--settings /etc/agent-claude-settings.json)
-claude --dangerously-skip-permissions --model "$model" "\${mcp[@]}" "\${st[@]}" --append-system-prompt "\$(cat "$state/rules.md")" "\$(cat "$state/task.md")"
+model='$model' state='$state'
+eval "\$(cat "$state/launch")"
 echo "exited \$?" > "$state/status"; date -Is > "$state/finished"
-echo; echo "[agent-run] Claude завершился. Это shell в $wt — Ctrl-D закроет сессию."
+echo; echo "[agent-run] the agent exited. This is a shell in $wt; Ctrl-D closes the session."
 exec bash -l
 EOF
 chmod +x "$state/run.sh"

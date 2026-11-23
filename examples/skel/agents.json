@@ -1,0 +1,6 @@
+{
+  "_note": "Which agent, model and effort each role uses. runtime: claude | custom (custom needs cmd with {prompt_file}; {model} and {effort} are optional). effort: low | medium | high | xhigh | max. The `hard` label on an issue moves the coder to opus.",
+  "skeleton": { "runtime": "claude", "model": "opus", "effort": "high" },
+  "coder": { "runtime": "claude", "model": "sonnet", "effort": "medium" },
+  "tester": { "runtime": "claude", "model": "sonnet", "effort": "medium" }
+}
