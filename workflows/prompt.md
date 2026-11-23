@@ -40,7 +40,8 @@ passed). The user's corrections: apply them, save, and gate again only if they c
 
 ```js
 const id = '<ID>'
-return await orch.state({ id, set: { approvals: { prompt: '<user | autonomous>' }, decisions: ['<the user\'s words that decided something>'] } })
+await orch.approval({ id, stage: 'prompt', by: '<user | autonomous>' })
+return await orch.state({ id, set: { decisions: ['<the user\'s words that decided something>'] } })
 ```
 
 Exit: `approvals.prompt` set. A prompt the user rejects after the gate passed is an escape

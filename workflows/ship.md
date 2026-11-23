@@ -11,8 +11,13 @@ const s = await orch.state({ id })
 if (!s.verdicts?.code?.passed) return { refuse: 'the code gate has not passed', verdicts: s.verdicts }
 const cfg = await orch.config()
 if (cfg.tracker.adapter !== 'none') await orch.setState({ id, step: 'review' })
-return await orch.state({ id, set: { phase: 'review', runner: 'review', approvals: { ship: '<user | autonomous>' } } })
+// The hard gate for ship() and mergePr(): call it ONLY after the user's yes to shipping (or autonomous).
+await orch.approval({ id, stage: 'ship', by: '<user | autonomous>' })
+return await orch.state({ id, set: { phase: 'review', runner: 'review' } })
 ```
+
+`orch.ship` itself also refuses without a verified summary, without `orch.check` stage `code` passed on
+the current commit (tasks with a skeleton), and without the code gate.
 
 `refuse`: tell the user why, and stop.
 

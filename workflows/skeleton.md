@@ -89,15 +89,21 @@ return { stat: diff.stat, patch, overview: sum.summary, open, thread: threads.fi
 - Yes (or `autonomous` and the gate passed):
 
 ```js
-const id = '<ID>'
-return await orch.state({ id, set: { approvals: { skeleton: '<user | autonomous>' }, parts: <[{ part, files }] or null> } })
+const id = '<ID>', workspace = '<ws>'
+// The hard gate: pins the skeleton commit the user said yes to. Call it ONLY after that yes (or autonomous).
+await orch.approval({ workspace, id, stage: 'skeleton', by: '<user | autonomous>' })
+return await orch.state({ id, set: { parts: <[{ part, files }] or null> } })
 ```
 
 Parts only when the gate scored Composability 2 and listed no SEAMS (`branches.md`).
 
-Exit: `approvals.skeleton` set; from here the skeleton branch is frozen.
+Exit: `approvals.skeleton` recorded with the commit; from here the skeleton is frozen at it. `approve`,
+`part`, `tests` and `skeletonUpdated` refuse without it, and `orch.check` reports any later skeleton commit
+as `skeleton-moved`.
 
 ## Later: the user changed the approved skeleton
 
-They edit it in the skeleton's thread and commit there. Agent **skel-runner**, PHASE
-`skeleton-updated`; it counts as a code rework round (`orch.recordGate` at the next code gate).
+They edit it in the skeleton's thread and commit there. Run `orch.check` stage `skeleton` on it, show the
+diff, and on their yes record `orch.approval({ workspace, id, stage: 'skeleton' })` again (the new commit).
+Then Agent **skel-runner**, PHASE `skeleton-updated`; it counts as a code rework round (`orch.recordGate`
+at the next code gate).

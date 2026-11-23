@@ -16,7 +16,8 @@ there. Status changes only, never comments.
 **State** lives in `<SKEL_HOME>/tasks/<ID>/state.json` (`orch.state`). The fields the workflows use:
 `phase` (start | prompt | skeleton | coding | question | review | done | dropped), `kind` (new-logic |
 small-fix), `workspace`, `repo`, `base`, `model`, `prompt` (the approved text), `decisions` (the
-user's, as quotes), `approvals` ({ prompt, skeleton, ship }: 'user' | 'autonomous'), `autonomous`,
+user's, as quotes), `approvals` ({ prompt, skeleton, ship, drop }: { at, by: 'user' | 'autonomous', sha
+for the skeleton }, written only by `orch.approval` right after the user's yes: the hard gate), `autonomous`,
 `runner` (the last skel-runner PHASE), `parts`, `seams`, `pr`, `link`, `rounds` and `verdicts` (from
 `orch.recordGate`), `escapes`, `skeletonMode` ('agent' | 'human', overrides the config), `checks` (from
 `orch.check`: per stage, passed and failed attempts per component).

@@ -16,6 +16,8 @@ return { workspace, agents: mine.map((a) => `${a.id} ${a.status}`), pr: s.pr ?? 
 
 ```js
 const id = '<ID>', workspace = '<ws>', ids = [/* from step 1 */]
+// Throwing work away is the user's word (/skel:drop): recorded, and clean({ force }) refuses without it.
+await orch.approval({ id, stage: 'drop', by: 'user' })
 const out = []
 for (const a of ids) out.push(`${a}: ${await orch.clean({ workspace, id: a, force: true }).catch((e) => e.message)}`)
 const cfg = await orch.config()

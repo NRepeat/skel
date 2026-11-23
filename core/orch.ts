@@ -118,7 +118,7 @@ declare const orch: {
    * skeleton moved, and check() compares against that commit. 'ship': ship() and mergePr() refuse without
    * it. 'drop': clean({ force }) refuses without it.
    */
-  approval(input: { workspace?: string; id: string; stage: 'skeleton' | 'ship' | 'drop' }): Promise<Record<string, unknown>>
+  approval(input: { workspace?: string; id: string; stage: 'prompt' | 'skeleton' | 'ship' | 'drop'; by?: 'user' | 'autonomous' }): Promise<Record<string, unknown>>
   /**
    * The user changed the skeleton after approval (in the skeleton's thread, committed there): check() it,
    * show it, approval({ stage: 'skeleton' }) on their yes, then this tells the coder <id> to merge that
@@ -1215,15 +1215,16 @@ If the repository has SKEL.md at its root, read it before you start and follow i
    * skeletonUpdated refuse without it, or when the skeleton moved since. ship: ship() and mergePr()
    * refuse without it. drop: clean({ force }) refuses without it.
    */
-  async approval({ workspace, id, stage } = {}) {
+  async approval({ workspace, id, stage, by = 'user' } = {}) {
     name('id', id)
-    if (!['skeleton', 'ship', 'drop'].includes(stage)) throw new Error("stage must be 'skeleton', 'ship' or 'drop'")
+    if (!['prompt', 'skeleton', 'ship', 'drop'].includes(stage)) throw new Error("stage must be 'prompt', 'skeleton', 'ship' or 'drop'")
+    if (!['user', 'autonomous'].includes(by)) throw new Error("by must be 'user' or 'autonomous'")
     const at = new Date().toISOString()
-    if (stage !== 'skeleton') return (await writeState(id, { approvals: { [stage]: { at } } })).approvals
+    if (stage !== 'skeleton') return (await writeState(id, { approvals: { [stage]: { at, by } } })).approvals
     const sha = await skeletonCommit(name('workspace', workspace), id)
     const s = await readState(id)
     if (!(s.checks?.skeleton?.passed && s.checks.skeleton.sha === sha)) throw new Error(`${id}: orch.check stage 'skeleton' has not passed on the skeleton's current commit ${short(sha)}; check first, then ask the user`)
-    return (await writeState(id, { approvals: { skeleton: { at, sha } } })).approvals
+    return (await writeState(id, { approvals: { skeleton: { at, by, sha } } })).approvals
   },
 
   async approve({ workspace, id, task, parts, repo, base, model }) {
