@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# agent-status <state> [kind] — статус агента для Herdr (OSC 7501), вызывается хуками Claude.
-# state: working | idle | blocked | done | error;  kind (для blocked): permission | question | auth
-# Пишет в терминал агента (/dev/tty → dtach → ssh → Herdr) и запоминает последний статус,
-# чтобы agent-attach отдал его сразу при подключении.
+# agent-status <state> [kind]: the agent's status for Herdr (OSC 7501), called from Claude hooks.
+# state: working | idle | blocked | done | error;  kind (for blocked): permission | question | auth
+# Writes to the agent's terminal (/dev/tty -> dtach -> ssh -> Herdr) and keeps the last status, so
+# agent-attach can show it at once on attach.
 state=${1:-idle}; kind=${2:-}
-[[ -t 0 ]] || cat >/dev/null 2>&1   # хуки передают JSON в stdin — не нужен
+[[ -t 0 ]] || cat >/dev/null 2>&1   # hooks pass JSON on stdin: not needed
 dir=${AGENT_STATE_DIR:-}
-# «idle» после того, как агент записал итог, — это «done»
+# "idle" after the agent wrote its summary means "done"
 if [[ $state == idle && -n $dir && -s $dir/summary.md ]]; then state=done; fi
 rec="state=$state"; [[ -n $kind ]] && rec+=":kind=$kind"
 seq=$(printf '\033]7501;%s\007' "$rec")
-# Хуки Claude запускаются без управляющего терминала — ищем pty у предков (сам Claude под dtach)
+# Claude hooks run without a controlling terminal: find the pty of an ancestor (Claude itself, under dtach)
 tty=""
 p=$PPID
 for _ in 1 2 3 4 5 6; do

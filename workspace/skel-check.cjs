@@ -45,6 +45,9 @@ const nonce = argv.includes('--nonce-stdin') ? (nl < 0 ? stdinText : stdinText.s
 const stdinRest = nonce === null ? stdinText : nl < 0 ? '' : stdinText.slice(nl + 1)
 const runNonce = require('node:crypto').randomUUID() // the same idea for the contract runners below
 const base = opt('--base') ?? 'origin/main'
+// Refs go to git as arguments: a leading "-" would make one an option.
+for (const f of ['--base', '--skeleton', '--tests', '--frozen', '--skeleton-ref', '--tests-ref'])
+  if (opt(f) !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._/^~-]*$/.test(opt(f))) { console.error(`skel-check: ${f} ${JSON.stringify(opt(f))} is not a ref`); process.exit(2) }
 const skelRef = stage === 'code' ? (opt('--skeleton') ?? usage()) : 'HEAD'
 const offline = process.env.SKEL_CHECK_OFFLINE === '1'
 const failures = [], skipped = [], checked = [], warnings = []

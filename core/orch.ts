@@ -287,6 +287,8 @@ async function paths(workspace: string, id: string) {
   layout.set(key, p) // new runs never create the old layout, so either answer stays true
   return p
 }
+/** A git ref read back from an agent's files: starts with a letter or digit, so it can never be an option. */
+const REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/
 const reviewDir = (p: { state: string }) => p.state.replace(/^\.agents\//, '.agents-review/')
 /** Agent-facing text names its files on Coder; here they get this backend's home and the workspace's folder. */
 async function place(text: string, workspace: string, id: string) {
@@ -969,7 +971,7 @@ async function runCheck({ workspace, id, stage }: any = {}, record: boolean) {
   const agent = stage === 'skeleton' ? `${id}-skeleton` : id
   const p = await paths(workspace, agent)
   const base = ((await read(workspace, `${p.state}/base`)) ?? 'origin/main').trim()
-  if (!/^[A-Za-z0-9._/-]+$/.test(base)) throw new Error(`unexpected base branch: ${base}`)
+  if (!REF.test(base)) throw new Error(`unexpected base branch: ${base}`)
   const args = [stage, '--dir', p.wt, '--base', base, '--nonce-stdin']
   const state0 = await readState(id)
   // The skeleton and the tests are compared by the commits the user approved (approval(), testsReady()),
@@ -1295,10 +1297,13 @@ The skeleton is approved at commit ${commit} (branch ${skeleton}). Before anythi
     if (status.trim()) throw new Error(`${id}-tests has uncommitted changes: the tests must be committed first`)
     const skeleton = (await skeletonIfAny(workspace, id)) && await approvedSkeleton(workspace, id)
     const from = skeleton ?? ((await read(workspace, `${p.state}/base`)) ?? 'origin/main').trim()
-    if (!/^[A-Za-z0-9._/-]+$/.test(from)) throw new Error(`unexpected base branch: ${from}`)
+    if (!REF.test(from)) throw new Error(`unexpected base branch: ${from}`)
     const branch = testsBranch(id)
-    const files = (await git('diff', '--name-only', `${from}...${branch}`)).split('\n').filter(Boolean)
+    const files = (await git('diff', '--name-only', '--end-of-options', `${from}...${branch}`)).split('\n').filter(Boolean)
     if (!files.length) throw new Error(`${branch} adds no files on top of ${from}`)
+    // The names go into the coder's instructions and a shell command line: plain repo-relative paths only.
+    const odd = files.filter((f) => !/^[A-Za-z0-9_.@][A-Za-z0-9_./@()[\]+-]*$/.test(f) || f.split('/').includes('..'))
+    if (odd.length) throw new Error(`${branch} adds files with names skel does not pass on: ${odd.map((f) => JSON.stringify(f)).join(', ')}; ask the tester to rename them`)
     // These are the tests the coder gets: pinned by sha, so a later commit on the branch is reported by check().
     const commit = (await git('rev-parse', branch)).trim()
     await writeState(id, { tests: { sha: commit, files, at: new Date().toISOString() } })
@@ -1352,12 +1357,12 @@ ${verifyRule(id)}\n`,
   async diff({ workspace, id }) {
     const { wt, state } = await paths(workspace, id)
     const base = ((await read(workspace, `${state}/base`)) ?? 'origin/main').trim()
-    if (!/^[A-Za-z0-9._/-]+$/.test(base)) throw new Error(`unexpected base branch: ${base}`)
+    if (!REF.test(base)) throw new Error(`unexpected base branch: ${base}`)
     const git = (...args: string[]) => ssh(workspace, ['git', '-C', wt, ...args])
     const [log, stat, patch] = await Promise.all([
-      git('log', '--oneline', `${base}..HEAD`),
-      git('diff', '--stat', `${base}...HEAD`),
-      git('diff', `${base}...HEAD`),
+      git('log', '--oneline', '--end-of-options', `${base}..HEAD`),
+      git('diff', '--stat', '--end-of-options', `${base}...HEAD`),
+      git('diff', '--end-of-options', `${base}...HEAD`),
     ])
     return { base, log, stat, patch: patch.length > 60_000 ? patch.slice(0, 60_000) + '\n… (cut at 60 KB)' : patch }
   },

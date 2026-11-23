@@ -520,6 +520,61 @@ test('security keys change only from a terminal: config set and local add refuse
   assert.equal(skel('config', 'set', 'policy.status.mode', 'off').status, 0)
 })
 
+test('agent-claude-config: trust only where missing, under the lock, recorded, and reverted (F2)', async () => {
+  const { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { spawnSync } = await import('node:child_process')
+  const h = (await import('node:fs')).realpathSync(mkdtempSync(join(tmpdir(), 'skel-ccfg-')))
+  const tool = new URL('../workspace/agent-claude-config.py', import.meta.url).pathname
+  const run = (...a: string[]) => spawnSync('python3', [tool, ...a], { encoding: 'utf8', env: { ...process.env, HOME: h, CLAUDE_CONFIG_DIR: '' } })
+  const user = { numStartups: 7, projects: { [join(h, 'work')]: { hasTrustDialogAccepted: true, allowedTools: ['x'] } }, theme: 'dark' }
+  writeFileSync(join(h, '.claude.json'), JSON.stringify(user))
+  mkdirSync(join(h, 'agents', 'ws'), { recursive: true }); mkdirSync(join(h, 'work', 'repo'), { recursive: true })
+  const { realpathSync } = await import('node:fs')
+  const agents = realpathSync(join(h, 'agents', 'ws')), repo = realpathSync(join(h, 'work', 'repo'))
+  assert.equal(run('trust', agents, repo).status, 0)
+  const after = JSON.parse(readFileSync(join(h, '.claude.json'), 'utf8'))
+  assert.equal(after.projects[agents].hasTrustDialogAccepted, true)
+  assert.equal(after.projects[repo], undefined, 'a folder under a trusted one needs no entry')
+  assert.equal(after.numStartups, 7); assert.equal(after.theme, 'dark')
+  assert.deepEqual(JSON.parse(readFileSync(join(h, '.agents', 'claude-json-changes.json'), 'utf8')), [agents])
+  // Already trusted: the file is not rewritten at all.
+  const { statSync } = await import('node:fs')
+  const t0 = statSync(join(h, '.claude.json')).mtimeMs
+  await new Promise((r) => setTimeout(r, 20))
+  run('trust', join(agents, 'A-1'))
+  assert.equal(statSync(join(h, '.claude.json')).mtimeMs, t0)
+  assert.equal(existsSync(join(h, '.claude.json.lock')), false, 'the lock is released')
+  assert.equal(run('revert').status, 0)
+  const back = JSON.parse(readFileSync(join(h, '.claude.json'), 'utf8'))
+  assert.equal(back.projects[agents].hasTrustDialogAccepted, undefined)
+  assert.equal(back.projects[join(h, 'work')].hasTrustDialogAccepted, true, "the user's own trust stays")
+})
+
+test('codegraph is pinned to one version in tools/ and the workspace setup (F26)', async () => {
+  const { readFileSync } = await import('node:fs')
+  const v = JSON.parse(readFileSync(new URL('../tools/package.json', import.meta.url), 'utf8')).dependencies['@colbymchenry/codegraph']
+  assert.match(v, /^\d+\.\d+\.\d+$/)
+  const lock = JSON.parse(readFileSync(new URL('../tools/package-lock.json', import.meta.url), 'utf8'))
+  assert.equal(lock.packages['node_modules/@colbymchenry/codegraph'].version, v)
+  assert.match(lock.packages['node_modules/@colbymchenry/codegraph'].integrity, /^sha512-/)
+  assert.match(readFileSync(new URL('../workspace/setup.sh', import.meta.url), 'utf8'), new RegExp(`CODEGRAPH_VERSION=${v.replaceAll('.', '\\.')}\\n`))
+})
+
+test('a sandbox line that is JSON but not an object is a log line (F32); skel-check refuses refs that look like options (F29)', async () => {
+  const { spawnSync } = await import('node:child_process')
+  if (denoBin()) {
+    const r = await execute('Deno.stdout.writeSync(new TextEncoder().encode("null\\n1\\n")); return 2', fake, 'deno')
+    assert.equal(r.ok, true, r.output)
+    assert.equal(r.output, 'null\n1\nreturn: 2')
+  }
+  const check = new URL('../workspace/skel-check.cjs', import.meta.url).pathname
+  const bad = spawnSync('node', [check, 'code', '--base', '--output=/tmp/x', '--skeleton', 'main'], { encoding: 'utf8' })
+  assert.equal(bad.status, 2)
+  assert.match(bad.stderr, /is not a ref/)
+})
+
 test('the Bash guard: skel-gate gets only the read door, skel-runner only skel code, others pass (F7)', async () => {
   const { spawnSync } = await import('node:child_process')
   const guard = new URL('./guard.mjs', import.meta.url).pathname

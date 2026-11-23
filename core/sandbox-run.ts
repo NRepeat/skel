@@ -108,6 +108,7 @@ function runChild(cmd: string, args: string[], code: string, api: Record<string,
     createInterface({ input: child.stdout }).on('line', async (line) => {
       let m
       try { m = JSON.parse(line) } catch { return s.logs.push(line) }
+      if (typeof m !== 'object' || m === null || Array.isArray(m)) return s.logs.push(line) // `null`, `1`: a plain line
       if (m.type === 'log') s.logs.push(m.text)
       else if (m.type === 'done') finish(m.ok, m.ok ? s.done(m.value) : `error: ${m.error}`)
       else if (m.type === 'call') {

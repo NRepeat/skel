@@ -1,31 +1,38 @@
 #!/usr/bin/env bash
-# agent-clean <ЗАДАЧА> [--force]
-# Убирает всё, что оставил агент: сессию, worktree, локальную ветку, служебные файлы,
-# запись сессии Claude. Перед удалением кладёт маленький архив в ~/.agents-archive/.
-# Без --force отказывается, если есть незакоммиченные правки или коммиты, которых нет на GitHub.
+# agent-clean <ID> [--force]
+# Removes everything an agent left: its session, worktree, local branch, state files and Claude session
+# record. Before that it puts a small archive in ~/.agents-archive/. Without --force it refuses while there
+# are uncommitted changes or commits that are not on GitHub (orch allows --force only after approval 'drop').
 set -euo pipefail
 
 die() { echo "agent-clean: $*" >&2; exit 1; }
 
 issue=${1:-}
-[[ $issue =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "использование: agent-clean MIO-123 [--force]"
+[[ $issue =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "usage: agent-clean ABC-123 [--force]"
 force=${2:-}
+ns=${AGENT_NS:-}
+[[ -z $ns || $ns =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid AGENT_NS: $ns"
+[[ -n $ns && ! -d ~/.agents/$ns/$issue && -d ~/.agents/$issue ]] && ns=
+sub=${ns:+$ns/}
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-state=~/.agents/$issue
-wt=~/agents/$issue
+state=~/.agents/$sub$issue
+wt=~/agents/$sub$issue
 branch=agent/$issue
 sock=$state/sock
-[[ -d $state || -d $wt ]] || die "агента $issue нет (agent-ls)"
+rs=~/.agents-review/$sub$issue
+rv=~/agents/${sub}review-$issue
+[[ -d $state || -d $wt ]] || die "no agent $issue (agent-ls)"
 
 repo=${AGENT_REPO_DIR:-$(cat "$state/repo" 2>/dev/null || true)}
 if [[ -z $repo ]]; then
   for d in ~/*/.git; do repo=$(dirname "$d"); break; done
 fi
 
-# Проверки безопасности: не теряем несохранённую работу
+# Safety: never lose unsaved work
 if [[ -d $wt && $force != --force ]]; then
   if [[ -n $(git -C "$wt" status --porcelain 2>/dev/null) ]]; then
-    die "в $wt есть незакоммиченные правки — посмотри или agent-clean $issue --force"
+    die "$wt has uncommitted changes: look at them, or agent-clean $issue --force"
   fi
   git -C "$wt" fetch -q origin 2>/dev/null || true
   if git -C "$wt" show-ref -q --verify "refs/remotes/origin/$branch"; then
@@ -35,14 +42,14 @@ if [[ -d $wt && $force != --force ]]; then
     ahead=$(git -C "$wt" rev-list --count "$base..HEAD")
   fi
   if (( ahead > 0 )); then
-    die "$ahead коммит(ов) не отправлены — agent-ship $issue, или agent-clean $issue --force чтобы выбросить"
+    die "$ahead commit(s) not pushed: agent-ship $issue, or agent-clean $issue --force to throw them away"
   fi
 fi
 
-# 1. Остановить сессию (dtach + Claude внутри)
+# 1. Stop the session (dtach and the agent inside it)
 pkill -f "dtach -n $sock" 2>/dev/null || true
 
-# 2. Архив: задача, итог, лог коммитов, запись сессии Claude
+# 2. Archive: the task, the summary, the commit log, the Claude session record
 arch=~/.agents-archive
 mkdir -p "$arch"
 tmp=$(mktemp -d)
@@ -52,31 +59,31 @@ if [[ -d $wt ]]; then
   git -C "$wt" log --stat "$base..HEAD" > "$tmp/commits.txt" 2>/dev/null || true
   git -C "$wt" diff "$base...HEAD" > "$tmp/diff.patch" 2>/dev/null || true
 fi
-proj=~/.claude/projects/$(echo "$wt" | sed 's#[/.]#-#g')
+proj=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(echo "$wt" | sed 's#[/.]#-#g')
 [[ -d $proj ]] && cp -r "$proj" "$tmp/claude-session" 2>/dev/null || true
-cp "$HOME/.agents-review/$issue/review.md" "$tmp/" 2>/dev/null || true
+cp "$rs/review.md" "$tmp/" 2>/dev/null || true
 tar -czf "$arch/$issue-$(date +%Y%m%d-%H%M%S).tar.gz" -C "$tmp" .
 rm -rf "$tmp"
 
-# 3. Удалить worktree, локальную ветку, служебные файлы, запись сессии
+# 3. Remove the worktree, the local branch, the state files and the session record
 if [[ -d $wt ]]; then
   git -C "$repo" worktree remove --force "$wt" 2>/dev/null || rm -rf "$wt"
 fi
 git -C "$repo" worktree prune
 git -C "$repo" branch -D "$branch" 2>/dev/null || true
-pkill -f "dtach -n $HOME/.agents-review/$issue/sock" 2>/dev/null || true
-git -C "$repo" worktree remove --force "$HOME/agents/review-$issue" 2>/dev/null || true
-rm -rf "$state" "$proj" "$HOME/.agents-review/$issue"
-python3 - "$wt" <<'PY'
-import json, os, sys
-p = os.path.expanduser("~/.claude.json")
-if os.path.exists(p):
-    d = json.load(open(p)); d.get("projects", {}).pop(sys.argv[1], None)
-    json.dump(d, open(p, "w"), indent=2)
-PY
+pkill -f "dtach -n $rs/sock" 2>/dev/null || true
+git -C "$repo" worktree remove --force "$rv" 2>/dev/null || true
+rm -rf "$state" "$proj" "$rs"
+# The project entry Claude Code made for the worktree: dropped on a Coder workspace (disposable); on this
+# machine the user's ~/.claude.json is left as Claude Code keeps it.
+if [[ ${SKEL_BACKEND:-} != local ]]; then
+  config=$here/agent-claude-config
+  [[ -x $config ]] || config="python3 $here/agent-claude-config.py"
+  $config forget "$wt" || true
+fi
 
-# Архивы старше 30 дней удаляем
+# Archives older than 30 days go
 find "$arch" -name '*.tar.gz' -mtime +30 -delete 2>/dev/null || true
 
-echo "Агент $issue убран. Архив: $(ls -t "$arch"/"$issue"-*.tar.gz | head -1)"
-echo "Ветка на GitHub (если была) не трогается — её удаляет GitHub после мёржа PR."
+echo "Agent $issue removed. Archive: $(ls -t "$arch"/"$issue"-*.tar.gz | head -1)"
+echo "Its branch on GitHub (if any) stays; GitHub deletes it after the PR is merged."
