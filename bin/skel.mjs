@@ -167,6 +167,18 @@ function doctor() {
   if (have('coder')) check('coder is logged in', spawnSync('coder', ['whoami'], { stdio: 'ignore' }).status === 0, '`coder login <url>`')
   if (have('docker')) check('sandbox image orch-sandbox', spawnSync('docker', ['image', 'inspect', 'orch-sandbox'], { stdio: 'ignore' }).status === 0, '`skel install` builds it')
   if (have('claude')) check(`MCP server ${NAME} registered`, spawnSync('claude', ['mcp', 'get', NAME], { stdio: 'ignore' }).status === 0, '`skel install`')
+  if (have('coder')) {
+    // Agent sessions reach Delta only when Delta is signed in inside the workspace; otherwise no thread appears.
+    for (const ws of Object.keys(readJson(join(home, 'projects.json'), {}).repos ?? {})) {
+      const r = spawnSync('coder', ['ssh', ws, '--', 'd=$(command -v delta || echo ~/.local/bin/delta); [ -x "$d" ] || { echo no-delta; exit 0; }; "$d" auth status'], { encoding: 'utf8' })
+      const out = `${r.stdout}${r.stderr}`
+      if (out.includes('no-delta')) continue
+      if (!/Signed in|Not signed in/.test(out)) check(`workspace ${ws} reachable`, false, `\`coder start ${ws}\``)
+      else check(`Delta signed in on ${ws} (agent threads)`, !out.includes('Not signed in'), `\`coder ssh ${ws} -t -- ~/.local/bin/delta auth login\``)
+    }
+    const sshConfig = join(homedir(), '.ssh', 'config')
+    check('editor SSH hosts (coder config-ssh)', existsSync(sshConfig) && /Host coder\./.test(readFileSync(sshConfig, 'utf8')), '`coder config-ssh`')
+  }
   const tracker = readJson(join(home, 'tracker.json'), {}).adapter
   if (tracker === 'linear') check('Linear key available', !!process.env.SKEL_LINEAR_API_KEY || spawnSync('security', ['find-generic-password', '-s', 'skel-linear-api-key'], { stdio: 'ignore' }).status === 0, '`skel tracker key`')
   if (tracker === 'github') check('gh is logged in', spawnSync('gh', ['auth', 'status'], { stdio: 'ignore' }).status === 0, '`gh auth login`')

@@ -7,6 +7,9 @@ Set skel up with the user. Start by running `skel describe` and `skel doctor`, a
 1. **Where code is developed.**
    - **Coder workspaces** (remote; supported): `coder` must be logged in (`skel doctor`). List the workspaces with `coder list`.
    - **Local** (git worktrees on this machine): not supported yet. Say so, and offer Coder or a later release. Never fall back to writing code yourself.
+   - **Where the user watches the agents' code.** Ask which, then check it for every mapped workspace (`skel doctor` does):
+     - **Delta** (each agent gets its own thread with a Changes pane): the repo in the workspace needs `.delta/settings.json`, and Delta must be signed in inside the workspace. If `skel doctor` reports it not signed in, the user runs `coder ssh <ws> -t -- ~/.local/bin/delta auth login` (interactive; never do it for them). Without it no thread appears and the user sees nothing.
+     - **Editor over SSH** (Zed, VS Code, Cursor; `orch.open` gives the link): needs `coder config-ssh` once. A committed skeleton shows no pending changes in an editor, so point the user at the spec/ files.
 2. **Projects.** Map each project to a workspace and repo (`projects.projects`, `projects.repos`). Propose the mapping from `coder list` and each workspace's git remote, and let the user confirm it.
 3. **Preview links.** For each workspace, ask for the preview URL pattern, for example `https://app-git-{branch_slug}-team.vercel.app` (`projects.preview_url`). Skip it when there is none.
 4. **Tracker.** linear, github or none (`tracker.adapter`).

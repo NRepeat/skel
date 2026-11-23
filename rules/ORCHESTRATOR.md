@@ -88,6 +88,9 @@ the user.
        invariants) and the link to open its worktree (`orch.open`). Start gate `skeleton` in parallel,
        and add its verdict when it returns. The gate scores composability and terse contracts. The
        user reviews the skeleton and says yes.
+     - Each agent's Delta thread should appear within a minute of its start (`orch.threads`). If it
+       does not, say so at once: Delta is not signed in in that workspace (`skel doctor` names it).
+       Give the `orch.open` link instead.
      - `<ID>-tests` (Sonnet) writes tests from the contract only, at least one per stub. They must be
        red on the empty stubs. It never sees the code.
      - `<ID>` (Sonnet) builds on the frozen skeleton branch. It merges the tests and makes them green.
