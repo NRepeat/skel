@@ -93,6 +93,27 @@ test('policy: defaults fill in, bad values are refused, merge needs ship=merge',
   delete process.env.SKEL_HOME
 })
 
+test('local backend: a workspace in projects.json `local` runs on this machine', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir, homedir } = await import('node:os')
+  const { orch, agentHome } = await import('./orch.ts')
+  const d = mkdtempSync(join(tmpdir(), 'skel-local-'))
+  writeFileSync(join(d, 'projects.json'), JSON.stringify({ projects: { Demo: 'demo-local' }, repos: {}, local: { 'demo-local': '~/code/demo' } }))
+  process.env.SKEL_HOME = d
+  try {
+    const ws = await orch.workspaces() as any[]
+    assert.deepEqual(ws.find((w) => w.name === 'demo-local'), { name: 'demo-local', status: 'running', outdated: false, backend: 'local' })
+    assert.equal(await agentHome('demo-local'), homedir())
+    assert.equal(await agentHome('some-coder-ws'), '/home/coder')
+    const o = await orch.open({ workspace: 'demo-local', id: 'A-1' }) as any
+    assert.equal(o.zed, `zed ${join(homedir(), 'agents', 'A-1')}`)
+    // A command for a local workspace runs here, from the home dir, with SKEL_HOME/bin on PATH.
+    const r = await orch.agents({ workspace: 'demo-local' }).catch((e: Error) => e.message)
+    assert.ok(Array.isArray(r) || /agent-ls|ENOENT/.test(String(r)), String(r))
+  } finally { delete process.env.SKEL_HOME }
+})
+
 test('orch rejects bad input before touching Coder', async () => {
   const { orch } = await import('./orch.ts')
   const ws = 'demo-app'
