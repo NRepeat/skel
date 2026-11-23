@@ -5,10 +5,20 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 ## What skel is
 - Skeleton Coding pipeline (arXiv 2610.38214). The structure is fixed first, then tests, then code.
 - Three agents, three branches, each task:
-  - `agent/<ID>-skeleton`: Opus, `spec/` only. Frozen after the user's yes.
+  - `agent/<ID>-skeleton`: Opus. `spec/` (stubs + executable contracts) and empty source files with regions. Frozen after the user's yes.
   - `agent/<ID>-tests`: Sonnet. Tests from the contract only. Red on the stubs. Never sees the code.
-  - `agent/<ID>`: Sonnet. Code on the frozen skeleton. Merges the tests and makes them green. Never edits `spec/` or the tests.
-- Gate at every stage: `skel-critic` (user's words vs artifact) + `skel-gate` (checks, then rubric). Both must pass. Max 2 rework rounds, then the user.
+  - `agent/<ID>`: Sonnet. Code only inside the regions. Merges the tests and makes them green. Never edits `spec/` or the tests.
+- The LLM describes minimally and writes code: one line of prose per contract; the predicate is the truth.
+- Gate at every stage: `orch.check` first (a script: skel-check), then `skel-critic` (user's words vs artifact) + `skel-gate` (what a script cannot judge). Max 2 LLM rework rounds, then the user.
+
+## Contracts (references/contracts.md)
+- TS: stub `spec/<path>.d.ts`; `spec/<path>.contract.ts`: `export const parse = contract<typeof Spec.parse>({ examples, requires: [[label, pred]], ensures: [['WHEN … THEN …', (r, ...args) => …]], throws: [['ParseError', (...args) => …]] })`. Helper: `skel-check helper ts > spec/_skel.ts`.
+- Python: `spec/<path>_contract.py`, the stubs themselves: `@examples(…) @requires(label, pred) @ensures(label, pred) @raises(Err, when=pred)`.
+- Go: `spec/<pkg>/contracts.go`, `SkelContracts` map `{Fn, Examples, Ensures, Throws}`. Rust: `spec/<path>_contract.rs`, fns `examples_<fn>`, `ensures_<fn>__<what>`, `raises_<fn>__<Variant>`.
+- Each Ensures line = one predicate, label word for word. Each `@throws` = one throws entry, a declared error.
+- Source files: one region per function, `// @skel:begin <fn>` … `// @skel:end <fn>` (Python `#`), body `throw new Error('skeleton')` / `raise NotImplementedError` / `panic("skeleton")` / `todo!("skeleton")`. Coder: inside regions + imports only.
+- `orch.check({ workspace, id, stage: 'skeleton' | 'code' })` runs them in the worktree: structure, tsc, every predicate on the code (fast-check / hypothesis / proptest when present), tests. Failure: `notes` go back to that component, no LLM, max `policy.checkAttempts` (3); `exhausted` -> the user.
+- Human mode (`agents.skeleton.mode: human`, or per task "I'll write the skeleton"): the user describes the functions (`templates/skeleton.pseudo.md`): pseudocode with `@requires/@ensures/@raises`, a typed signature + docstring, or prose, any language (WHEN/THEN, КОГДА/ТО). Save it word for word: `orch.pseudo`. The agent only formalizes; a gap -> it proposes exact lines, the user accepts, only accepted lines go in. Check: 1:1 names, arity, types, counts, error names.
 - Backend: `local` (worktrees in `~/agents/<id>` on this machine) or Coder (`coder ssh`). Mixed allowed.
 
 ## One door
@@ -21,7 +31,8 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 ## orch API (names)
 - Setup: `workspaces config projects link open`
 - Tracker: `issue setState findIssues`. Status only. No comments exist.
-- Run: `skeleton approve skeletonUpdated part tests testsReady run`
+- Run: `skeleton pseudo approve skeletonUpdated part tests testsReady run`
+- Check: `check` (also in the read door)
 - Watch: `agents wait summary diff inbox answer clientNote threads`
 - Fix: `rework feedback`
 - Ship: `ship review reviewResult mergePr clean`
@@ -33,15 +44,16 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 3. Choose the phase mechanically:
    - any new exported function/module/type means a skeleton;
    - else a small fix, which skips the skeleton.
-4. Skeleton (`orch.skeleton`).
-   - Show the `spec/` diff and the `orch.open` link at once. Gate `skeleton` in parallel.
-   - The skeleton gate scores composability, observability and terseness. User yes.
+4. Skeleton (`orch.skeleton`; human mode: the user's description first, `orch.pseudo`).
+   - `orch.check` stage `skeleton` until it passes (or `exhausted`).
+   - Show the `spec/` diff and the `orch.open` link. Gate `skeleton` in parallel.
+   - The skeleton gate scores fit, composability, observability, predicate meaning. User yes.
 5. Approve:
    - tests (`orch.tests`) and coder (`orch.approve`) start in parallel;
    - parts only if the contracts compose, max 3, file-disjoint.
 6. Gate `code`:
-   - mechanical first: tests, tsc `.check.ts`, mutation score, erosion (CC>10 share);
-   - then the LLM rubric;
+   - `orch.check` stage `code` first: regions, spec frozen, signatures, every predicate, tests;
+   - then the LLM rubric (plus mutation score, erosion);
    - rework only the failing component.
 7. Ship:
    - only after the user's yes (or autonomous), then `ship`, `review` loop;
@@ -61,8 +73,9 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
   - `local`: workspace → path, which means it runs on this machine;
   - `preview`: base branch;
   - `preview_url`: `{branch_slug}` …
+  - `check`: workspace → `{test, mutation}` commands for `orch.check` (else npm/go/pytest detected).
 - `agents.json`, per role:
-  - skeleton/coder/tester: `{runtime: claude|custom, model, effort, cmd, prompt}`;
+  - skeleton/coder/tester: `{runtime: claude|custom, model, effort, cmd, prompt}`; skeleton also `mode: agent|human`;
   - critic/gate/reviewer: `{enabled, model, prompt}`.
 - `tracker.json`: `adapter: linear|github|none`, `comments: false`, `states` (step → tracker state).
 - `policy.json`:
@@ -70,7 +83,8 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
   - `status: on-change|interval|off`;
   - `reply: {language, style}`;
   - `agentLanguage`;
-  - `sandbox: auto|docker|deno|off` (where `skel code` runs; `off` = node:vm, no boundary: the one-door rule is then on you).
+  - `sandbox: auto|docker|deno|off` (where `skel code` runs; `off` = node:vm, no boundary: the one-door rule is then on you);
+  - `checkAttempts` (3): failed checks per component before the user.
 - Extra instructions: `agents.<role>.prompt`, `.skel/prompts/<role>.md`, and the repo's `SKEL.md` (read by the coding agents).
 
 ## Slash commands (`commands/skel/<name>.md`, each loads its workflow)
@@ -100,14 +114,15 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 - A doubt from the user is not an order. Answer it and stop. Run `skel-critic` before anything not literally asked.
 - Prod deploy, DNS, deleting data without a copy: only on the user's explicit word.
 - The `hard` label gives the coder Opus. Otherwise use the models from `agents.json`.
-- Contracts are terse: one fact per line, `Ensures: WHEN … THEN …`, complex functions first.
+- Contracts are terse: one fact per line, `Ensures: WHEN … THEN …`, complex functions first. The predicate decides, not prose and not you.
+- A failed `orch.check` is never argued with or overridden by an LLM: its notes go back, or the user decides.
 - Agents write in `policy.agentLanguage`. Reply to the user in `policy.reply.language`, concisely.
 - Post status per `policy.status` without being asked.
 
 ## Files (runtime `~/.claude/skel/`, or `.claude/skel/` for a local install)
 - `workflows/`: the steps; read the one you are on.
 - `references/`: why and the format; `contracts`, `branches`, `tester`, `gates`, `models`, `policy`.
-- `templates/`: stubs, `INVARIANTS`, prompt, summary, report, handoff.
+- `templates/`: stubs + contracts + region files (TS, Python, Go, Rust), `skeleton.pseudo.md` (human mode), `INVARIANTS`, prompt, summary, report, handoff.
 - `docs/method.md`: the method for humans, with both papers. Gates follow Agent GPA (arXiv 2510.08847): goal = prompt, plan = skeleton, action = code.
 
 ## References

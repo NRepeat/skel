@@ -29,8 +29,11 @@ It starts the coder and the tester in one call, judges the tester first (`tests.
 `orch.testsReady`, waits for the coder (9-minute waits, up to about 165 min), enforces the mechanical
 checks and verification, and reworks at most 2 rounds itself.
 
+The coder writes only inside the `@skel:begin/end` regions the skeleton left (plus imports) and runs
+`skel-check code` itself before its summary; the contract predicates are the truth it is judged by.
+
 Exit by its STATUS:
-- `done-verified` -> `gate.md` STAGE `code`;
+- `done-verified` -> `gate.md` STAGE `code`: step 0, `orch.check`, before any LLM;
 - `needs-user` with a question -> `question.md`, then this step again with the same PHASE;
 - `still-running` -> post status (policy) and run it again later with the same PHASE;
 - `failed` -> bring the report to the user.
@@ -42,5 +45,7 @@ Post one status line per agent as `policy.status` says (`status.md`).
 ## 4. After the code gate
 
 - PASS: ask the user for the ship yes (`ship.md`), unless autonomous.
+- A failed `orch.check`: its notes go straight back to the coder (gate.md step 0), the failing
+  components only, up to `policy.checkAttempts` per component; no LLM round is spent on it.
 - REWORK: `gate.md` sends skel-runner back with PHASE `rework` / `tests-rework`; each note names its
   component and only that is redone.

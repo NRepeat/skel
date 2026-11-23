@@ -15,9 +15,10 @@ its own code tests what it wrote, not what was asked; so the tests come from the
   components needs O(n) local tests but up to O(2ⁿ) end-to-end ones, because later code masks a fault.
 - **End-to-end tests** only for acceptance criteria and for every SEAM the skeleton gate listed
   (places where stubs that each meet their contract can still combine wrongly).
-- **Red on the stubs.** With a skeleton: throwaway stubs at the source paths, every body returning the
-  empty value of its type, never throwing; every test must fail on an assertion, not on an import,
-  compile or type error. Without a skeleton (small fix): red on the base branch, which is the bug,
+- **Red on the stubs.** With a skeleton: for the run only, each `@skel` region body in the source files
+  returns the empty value of its type, never throwing (then `git checkout` restores them); every test
+  must fail on an assertion, not on an import, compile or type error. The contract's predicates are a
+  source too: a test per Ensures can assert what its predicate asserts. Without a skeleton (small fix): red on the base branch, which is the bug,
   reproduced. A test that passes there checks nothing.
 - **Test files only.** No source, `spec/`, config or existing test.
 

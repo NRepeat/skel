@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Installs the agent scripts that orch calls (agent-run / ship / clean / review / feedback / gc / status
-# / ls / attach) and their dependencies.
+# / ls / attach, and skel-check with its skel-lib/) and their dependencies.
 #   Coder workspace (Debian/Ubuntu): `skel workspace setup <workspace>` runs this with the default prefix.
 #   This machine (local backend):    `skel install` runs it with SKEL_PREFIX=~/.claude/skel/bin and
 #                                    SKEL_NO_DEPS=1 (scripts only); `skel local add` runs it again with deps.
-# Needs: git, python3, Claude Code (`claude`, logged in), `gh` (logged in, for PRs).
+# Needs: git, python3, node (skel-check), Claude Code (`claude`, logged in), `gh` (logged in, for PRs).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 prefix=${SKEL_PREFIX:-/usr/local/bin}
@@ -26,6 +26,10 @@ fi
 for s in agent-run agent-ship agent-clean agent-review agent-feedback agent-gc agent-status; do
   $sudo install -m 755 "$here/$s.sh" "$prefix/$s"
 done
+# skel-check: the mechanical gate (orch.check runs it in the worktree); its contract helpers sit beside it.
+$sudo install -m 755 "$here/skel-check.cjs" "$prefix/skel-check"
+$sudo mkdir -p "$prefix/skel-lib"
+$sudo install -m 644 "$here"/skel-lib/* "$prefix/skel-lib/"
 
 $sudo tee "$prefix/agent-attach" >/dev/null <<'EOF'
 #!/usr/bin/env bash

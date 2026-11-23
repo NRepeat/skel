@@ -18,7 +18,8 @@ there. Status changes only, never comments.
 small-fix), `workspace`, `repo`, `base`, `model`, `prompt` (the approved text), `decisions` (the
 user's, as quotes), `approvals` ({ prompt, skeleton, ship }: 'user' | 'autonomous'), `autonomous`,
 `runner` (the last skel-runner PHASE), `parts`, `seams`, `pr`, `link`, `rounds` and `verdicts` (from
-`orch.recordGate`), `escapes`.
+`orch.recordGate`), `escapes`, `skeletonMode` ('agent' | 'human', overrides the config), `checks` (from
+`orch.check`: per stage, passed and failed attempts per component).
 
 ## 0. Resume or start
 
@@ -74,6 +75,10 @@ return await orch.state({ id, set: { kind: '<new-logic | small-fix>' } })
 ```
 
 ## 5. Skeleton (new logic only)
+
+Who writes it: `agents.skeleton.mode` (default `agent`). The user can override it for this task at any
+point before the skeleton starts: "I'll write the skeleton" / "сам опишу функции" ->
+`orch.state({ id, set: { skeletonMode: 'human' } })`; "you design it" -> `'agent'`.
 
 Follow `~/.claude/skel/workflows/skeleton.md`. Exit: `approvals.skeleton` set.
 

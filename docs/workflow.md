@@ -50,15 +50,49 @@ on a running task resumes where it stopped.
 | Context | The orchestrator reads the issue, the project's DECISIONS.md and, if indexed, codegraph. | Nothing. |
 | Prompt | It writes the coder's prompt. `skel-critic` checks it against your words, `skel-gate` scores it. | Read it, then say **yes** or correct it. |
 | Phase | It picks the phase mechanically: any new exported function, module or type is **new logic**, and anything else is a **small fix**. | Nothing. |
-| Skeleton (new logic) | The skeleton agent (Opus) writes stubs and short contracts under `spec/` on its own branch `agent/<ID>-skeleton`. A gate scores it, including whether the contracts compose. | Review the diff and say **yes**, or tell it what to change. |
+| Skeleton (new logic) | The skeleton agent (Opus) writes stubs, one-line contracts and an executable predicate per guarantee under `spec/`, plus the empty source files with one `@skel:begin/end` region per function, on its own branch `agent/<ID>-skeleton`. A script (`orch.check`) checks it first and sends failures back by itself; then a gate scores it, including whether the contracts compose. Or you write it yourself (section 3). | Review the diff and say **yes**, or tell it what to change. |
 | Tests | The tester agent writes tests from the contract only, never from the code, at least one per stub. They must fail on the empty stubs (or on the base branch for a small fix). | Nothing. |
-| Code | The coder (Sonnet) starts from the frozen skeleton, merges the tests and makes them green. It may not change `spec/` or the tests. When one looks wrong, it asks you. | Answer questions if any (see 3). |
-| Code gate | Mechanical checks come first: tests, type check against `spec/`, mutation score, complexity. The LLM review comes second. A failing component goes back alone, at most 2 rounds. | Nothing, unless it comes back to you after 2 rounds. |
+| Code | The coder (Sonnet) starts from the frozen skeleton, writes only inside the regions, merges the tests and makes them green. It may not change `spec/` or the tests. When one looks wrong, it asks you. | Answer questions if any (see 4). |
+| Code gate | `orch.check` first: regions filled and intact, `spec/` frozen, signatures, every contract predicate run on the code with the counterexample it finds, the tests. A failure goes back to that component alone, up to 3 times, with no LLM. Then the LLM review (plus mutation score, complexity), at most 2 rounds. | Nothing, unless it comes back to you. |
 | Ship | Run `/skel:ship <ID>` when you agree. That opens the PR and the reviewer loop. | Merge the PR yourself. |
 
 Several tasks can run at once, one `skel-runner` each.
 
-## 3. When an agent asks something
+## 3. Writing the skeleton yourself
+
+By default the skeleton agent designs the skeleton. You can take that role: for every task (`skel
+install --skeleton human`, the setup question, or `skel config set agents.skeleton.mode human`) or for
+one task ("I'll write the skeleton"). The agent then only formalizes what you wrote. It keeps your names,
+parameters, types and errors exactly and adds nothing.
+
+Describe each function in any of three forms, mixed as you like
+(`~/.claude/skel/templates/skeleton.pseudo.md` has more):
+
+```
+parse(text) -> items, skipped
+  @requires text — строка
+  @ensures КОГДА text пустой ТО items []
+  @raises ParseError КОГДА строка не вида key=value
+```
+
+```python
+def compute_integral(integral: str) -> sympy.Expr:
+    """Compute the integral symbolically and return its value as a sympy expression."""
+```
+
+or a plain sentence of what it should do. Write the text in your own language. Only the keywords
+`@requires`, `@ensures` and `@raises` are fixed, and both `WHEN … THEN …` and `КОГДА … ТО …` work.
+Typed signatures work in TypeScript (`function total(items: Item[]): number`), Go and Rust
+(`pub fn percent(code: &str) -> Result<u32, CodeError>` under a `///` doc) too.
+
+Paste it in the chat, or write `.skel/tasks/<ID>/skeleton.pseudo.md`. When a function has no checkable
+guarantee, a vague one, an error without a name, or no signature, the agent does not guess. It proposes
+the exact line to add, for example `add "@ensures WHEN qty is 0 THEN total 0"?`. You accept, change or
+reject each one, and only what you accept goes in. A script then checks spec/ against your description
+1:1: the same names, numbers of parameters, types, numbers of guarantees and error names. You approve
+the skeleton as usual.
+
+## 4. When an agent asks something
 
 An agent that needs a decision or access writes a question and stops. It reaches you in three ways:
 - in the orchestrator's next reply (the inbox hook adds open questions to every prompt; only this
@@ -69,19 +103,19 @@ An agent that needs a decision or access writes a question and stops. It reaches
 Answer with `/skel:inbox <ID> <your answer>`, or just tell the orchestrator. Never paste secrets: an
 agent asks for access by name only.
 
-## 4. Autonomous mode
+## 5. Autonomous mode
 
 Say "autonomous mode" for one task or for the session. A passed gate then replaces your yes on the
 prompt and the skeleton, and the PR opens by itself. Merging always stays with you.
 
-## 5. Watching the agents
+## 6. Watching the agents
 
 - `/skel:status`: one line per agent, with role, status, whether it is verified, and any open question.
 - In a workspace: `agent-ls`, and `agent-attach <ID>` to join a live session. Detach with `Ctrl-\`.
 - With Delta (optional): each agent (skeleton, tests, coder) gets its own thread. The Changes pane
   shows the skeleton diff first, then the coder's.
 
-## 6. Models
+## 7. Models
 
 - Opus writes the skeleton.
 - Sonnet does the coder, the tester and the parts. A trivial part may use Haiku.

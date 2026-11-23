@@ -1,6 +1,6 @@
 {
-  "_note": "Which agent, model and effort each role uses. runtime: claude | custom (custom needs cmd with {prompt_file}; {model} and {effort} are optional). effort: low | medium | high | xhigh | max. The `hard` label on an issue moves the coder to opus.",
-  "skeleton": { "runtime": "claude", "model": "opus", "effort": "high" },
+  "_note": "Which agent, model and effort each role uses. runtime: claude | custom (custom needs cmd with {prompt_file}; {model} and {effort} are optional). effort: low | medium | high | xhigh | max. The `hard` label on an issue moves the coder to opus. skeleton.mode: agent (the skeleton agent designs it) | human (you describe the functions, the agent only formalizes them; one task can switch with \"I'll write the skeleton\").",
+  "skeleton": { "runtime": "claude", "model": "opus", "effort": "high", "mode": "agent" },
   "coder": { "runtime": "claude", "model": "sonnet", "effort": "medium" },
   "tester": { "runtime": "claude", "model": "sonnet", "effort": "medium" }
 }

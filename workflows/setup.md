@@ -38,11 +38,18 @@ For each: one question with 2–4 options, recommendation first; apply the answe
 5. **Agents.** Show the defaults (`~/.claude/skel/references/models.md`): skeleton Opus high; coder
    and tester Sonnet; critic and gate on, Sonnet; reviewer on, Opus. Ask whether to change models or
    effort, or plug in their own CLI agent (`runtime: custom`, `cmd` with `{prompt_file}`).
+   **Who writes the skeleton** (`agents.skeleton.mode`): `agent` (recommended: the skeleton agent designs
+   it) or `human` (the user describes each function, `~/.claude/skel/templates/skeleton.pseudo.md`, and
+   the agent only formalizes it; any task can still switch either way). `skel config set
+   agents.skeleton.mode human`.
 6. **Policy** (`~/.claude/skel/references/policy.md`): ship `pr` or `merge`; status `on-change`,
    `interval` or `off`; reply language and style; the agents' language; the sandbox (`auto`,
    `docker`, `deno` or `off`; `skel doctor` shows the active one; `off` is no security boundary, so
    recommend it only when neither Docker nor Deno can run).
-7. **Workspaces.** `skel workspace setup <ws>` for each mapped Coder workspace that lacks `agent-run`.
+7. **Workspaces.** `skel workspace setup <ws>` for each mapped Coder workspace that lacks `agent-run`
+   or `skel-check` (re-run it after a skel update: it installs the checker). Optional per workspace:
+   the test and mutation commands `orch.check` runs (`skel config set projects.check.<ws>.test
+   '"npm test"'`, `.mutation '"npx stryker run"'`); without them it detects npm/go/pytest.
 8. **Repo rules (optional).** Offer to draft `SKEL.md` for a repo (conventions, commands,
    verification). It goes in through a normal task (`task.md`), not by you editing the repo.
 

@@ -3,7 +3,7 @@
 // project's config, so a person or the orchestrator agent itself can set everything up. Run
 // `skel describe` for the agent-facing guide.
 //
-//   skel install   [--global|--local] [--tracker none|linear|github] [--sandbox auto|docker|deno|off] [--yes] [--dry-run] [--force]
+//   skel install   [--global|--local] [--tracker none|linear|github] [--sandbox auto|docker|deno|off] [--skeleton agent|human] [--yes] [--dry-run] [--force]
 //                                                    once per machine into ~/.claude (--local: ./.claude); asks on a TTY
 //   skel uninstall [--local]                          remove the install; every project's .skel stays
 //   skel init                                         in a project: ./.skel config + one import in ./CLAUDE.md
@@ -29,7 +29,7 @@ const FILES = ['projects', 'agents', 'tracker', 'policy']
 const [cmd = 'help', ...rest] = process.argv.slice(2)
 const flags = new Set(rest.filter((a) => a.startsWith('--')))
 // Flags that take a value (`--tracker linear`); their values are not positional args.
-const VALUE_FLAGS = ['--tracker', '--sandbox']
+const VALUE_FLAGS = ['--tracker', '--sandbox', '--skeleton']
 const valueAt = new Set(VALUE_FLAGS.map((f) => rest.indexOf(f)).filter((i) => i >= 0).map((i) => i + 1))
 const opt = (f) => (rest.includes(f) ? rest[rest.indexOf(f) + 1] : undefined)
 const args = rest.filter((a, i) => !a.startsWith('--') && !valueAt.has(i))
@@ -159,6 +159,7 @@ function sync({ project = true } = {}) {
 
 const TRACKERS = ['none', 'linear', 'github']
 const SANDBOXES = ['auto', 'docker', 'deno', 'off']
+const SKELETONS = ['agent', 'human']
 
 /** One question, options on one line, recommended first; Enter takes the default; a number or the name answers. */
 async function askOne(rl, question, choices, def) {
@@ -174,7 +175,7 @@ async function askOne(rl, question, choices, def) {
 /** The installer's questions: asked on a TTY unless a flag answers them or --yes is given. */
 async function answers() {
   const pick = (f, allowed) => { const v = opt(f); if (v !== undefined && !allowed.includes(v)) die(`${f} must be ${allowed.join('|')}`); return v }
-  const tracker = pick('--tracker', TRACKERS), sandbox = pick('--sandbox', SANDBOXES)
+  const tracker = pick('--tracker', TRACKERS), sandbox = pick('--sandbox', SANDBOXES), skeleton = pick('--skeleton', SKELETONS)
   if (flags.has('--global') && flags.has('--local')) die('--global or --local, not both')
   const rl = process.stdin.isTTY && !flags.has('--yes') ? createInterface({ input: process.stdin, output: process.stdout }) : null
   const ask = (...q) => askOne(rl, ...q)
@@ -183,7 +184,7 @@ async function answers() {
       setScope(await ask('1. Install where?', [['global', 'this machine, ~/.claude (all projects)'], ['local', 'this project only, ./.claude']], 'global') === 'local')
     // With no answer, keep what an earlier install saved, else the built-in default.
     const saved = (f, k, fallback) => readJson(join(R, 'defaults', `${f}.json`), {})[k] ?? fallback
-    const a = { tracker, sandbox, explicit: { tracker: !!tracker, sandbox: !!sandbox }, linearKey: false }
+    const a = { tracker, sandbox, skeleton, explicit: { tracker: !!tracker, sandbox: !!sandbox, skeleton: !!skeleton }, linearKey: false }
     if (!a.tracker && rl) { a.tracker = await ask('2. Tracker?', [['none', 'none, tasks as plain text'], ['linear', 'Linear'], ['github', 'GitHub issues']], saved('tracker', 'adapter', 'none')); a.explicit.tracker = true }
     a.tracker ??= saved('tracker', 'adapter', 'none')
     if (a.tracker === 'linear' && rl && process.platform === 'darwin')
@@ -192,6 +193,9 @@ async function answers() {
     console.log(`   detected: docker ${!d.docker ? 'not installed' : !d.dockerUp ? 'installed, not running' : d.image ? 'running, image orch-sandbox built' : 'running, image not built yet'}; deno ${have('deno') ? 'on PATH' : 'not on PATH'} (skel brings its own, the npm package deno)`)
     if (!a.sandbox && rl) { a.sandbox = await ask('3. Sandbox for `skel code`?', [['auto', 'auto: docker if ready, else deno'], ['docker', 'docker'], ['deno', 'deno, no Docker needed'], ['off', 'off: no sandbox, trust the model']], saved('policy', 'sandbox', 'auto')); a.explicit.sandbox = true }
     a.sandbox ??= saved('policy', 'sandbox', 'auto')
+    const savedSkeleton = readJson(join(R, 'defaults', 'agents.json'), {}).skeleton?.mode ?? 'agent'
+    if (!a.skeleton && rl) { a.skeleton = await ask('4. Who writes the skeleton?', [['agent', 'the skeleton agent (Opus) designs it'], ['human', 'you: describe the functions in pseudocode, the agent only formalizes']], savedSkeleton); a.explicit.skeleton = true }
+    a.skeleton ??= savedSkeleton
     return { ...a, ...d }
   } finally { rl?.close() }
 }
@@ -204,7 +208,7 @@ function detect() {
 
 async function install() {
   const a = await answers()
-  console.log(`${NAME}: ${isLocal ? 'local install into ./.claude' : 'global install, once for this machine, into ~/.claude'} (runtime ${R}); tracker ${a.tracker}, sandbox ${a.sandbox}`)
+  console.log(`${NAME}: ${isLocal ? 'local install into ./.claude' : 'global install, once for this machine, into ~/.claude'} (runtime ${R}); tracker ${a.tracker}, sandbox ${a.sandbox}, skeleton ${a.skeleton}`)
   for (const [c, why] of [['claude', 'Claude Code CLI'], ['git', 'git'], ['coder', 'Coder CLI (only for the Coder backend)']])
     if (!have(c)) console.warn(`  missing: ${c} (${why})`)
   if (a.sandbox === 'docker' && !a.dockerUp) console.warn('  note: sandbox docker, but Docker is not running: `skel code` fails until it runs and `skel install` builds the image')
@@ -222,15 +226,22 @@ async function install() {
     try { sh('docker', ['build', '-q', '-t', 'orch-sandbox', join(R, 'core')], { stdio: 'ignore' }) }
     catch { console.warn(`  the image did not build; ${a.sandbox === 'auto' ? 'auto falls back to deno' : 'retry `skel install` once Docker works'}`) }
   })
-  step(`defaults for new projects -> ${R}/defaults (tracker.adapter ${a.tracker}, policy.sandbox ${a.sandbox}; \`${NAME} init\` copies them)`, () => {
+  step(`defaults for new projects -> ${R}/defaults (tracker.adapter ${a.tracker}, policy.sandbox ${a.sandbox}, agents.skeleton.mode ${a.skeleton}; \`${NAME} init\` copies them)`, () => {
     writeJson(join(R, 'defaults', 'tracker.json'), { ...readJson(join(PKG, 'examples', NAME, 'tracker.json'), {}), adapter: a.tracker })
     writeJson(join(R, 'defaults', 'policy.json'), { ...readJson(join(PKG, 'examples', NAME, 'policy.json'), {}), sandbox: a.sandbox })
+    const ex = readJson(join(PKG, 'examples', NAME, 'agents.json'), {})
+    writeJson(join(R, 'defaults', 'agents.json'), { ...ex, skeleton: { ...ex.skeleton, mode: a.skeleton } })
   })
   // A local install into a project that already has .skel/: answers given now apply to it too.
   const projectConf = resolve(`.${NAME}`)
-  if (isLocal && existsSync(join(projectConf, 'projects.json')))
+  if (isLocal && existsSync(join(projectConf, 'projects.json'))) {
     for (const [f, k, v, given] of [['tracker', 'adapter', a.tracker, a.explicit.tracker], ['policy', 'sandbox', a.sandbox, a.explicit.sandbox]])
       if (given) step(`${projectConf}/${f}.json: ${k} = ${v}`, () => writeJson(join(projectConf, `${f}.json`), { ...readJson(join(projectConf, `${f}.json`), {}), [k]: v }))
+    if (a.explicit.skeleton) step(`${projectConf}/agents.json: skeleton.mode = ${a.skeleton}`, () => {
+      const cur = readJson(join(projectConf, 'agents.json'), {})
+      writeJson(join(projectConf, 'agents.json'), { ...cur, skeleton: { ...cur.skeleton, mode: a.skeleton } })
+    })
+  }
   step(`agent scripts -> ${R}/bin (their dependencies come with \`${NAME} local add\`)`, () =>
     sh('bash', [join(PKG, 'workspace', 'setup.sh')], { env: { ...process.env, SKEL_PREFIX: join(R, 'bin'), SKEL_NO_DEPS: '1' }, stdio: ['ignore', 'ignore', 'inherit'] }))
   step(`workspace/, docs/, examples/ -> ${R}`, () => {
@@ -326,7 +337,7 @@ function doctor() {
   for (const [c, fix] of [['claude', 'install Claude Code'], ['git', 'install git'], ['gh', 'install the GitHub CLI (PRs, github tracker)']])
     check(`${c} on PATH`, have(c), fix)
   check(`${NAME} installed (${isLocal ? 'local' : 'global'}): ${R}/core`, existsSync(join(R, 'core', 'sandbox-run.ts')), `\`${NAME} install\``)
-  check(`agent scripts in ${R}/bin`, existsSync(join(R, 'bin', 'agent-run')), `\`${NAME} install\``)
+  check(`agent scripts in ${R}/bin (agent-run, skel-check)`, existsSync(join(R, 'bin', 'agent-run')) && existsSync(join(R, 'bin', 'skel-check')), `\`${NAME} install\``)
   check(`workflows, references, templates in ${R}`, DOCS.every((d) => existsSync(join(R, d))) && existsSync(join(R, 'workflows', 'task.md')), `\`${NAME} install\``)
   check(`\`${NAME}\` on PATH (agents run \`${NAME} code\`)`, have(NAME), `\`npm link\` in the ${NAME} clone, or \`npm i -g\` the package`)
   check(`this project has .${NAME}/ (config: ${home})`, home !== globalHome, `\`${NAME} init\` in the project folder`)

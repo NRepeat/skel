@@ -76,14 +76,19 @@ If the coder asks through question.md that a test is wrong, that is a needs-user
 ## Phase `skeleton`
 
 1. `orch.skeleton` (same inputs as run, but no model: it defaults to opus). It starts agent `<ID>-skeleton`.
-   Then `orch.wait` with id `<ID>-skeleton`.
-2. Stop and report the skeleton itself: the spec/ diff (`orch.diff` of `<ID>-skeleton`, trimmed to the
+   Then `orch.wait` with id `<ID>-skeleton`. In human mode `orch.skeleton` sends the user's saved
+   description; a `question` from the agent there is its list of proposed additions: report it as
+   needs-user, word for word.
+2. `orch.check({ stage: 'skeleton' })`. Failed and not `exhausted`: `orch.rework` with id `<ID>-skeleton`
+   and its `notes` exactly, `orch.wait`, check again. No judgement of yours is added to those notes.
+   `exhausted`: report the failures as needs-user.
+3. Stop and report the skeleton itself: the spec/ diff (`orch.diff` of `<ID>-skeleton`, trimmed to the
    stubs and INVARIANTS.md), the design overview and planned tests from summary.md. STATUS:
    needs-user, NEEDS FROM USER: "gate and approve the skeleton".
 
 ## Phase `skeleton-rework`
 
-1. `orch.rework` with id `<ID>-skeleton` and NOTES, `orch.wait`, then report as in skeleton step 2.
+1. `orch.rework` with id `<ID>-skeleton` and NOTES, `orch.wait`, then skeleton steps 2 and 3.
 
 ## Phase `implement`
 
@@ -92,10 +97,11 @@ Run this phase only after the user approved the skeleton. TASK is the approved p
 Without PARTS:
 1. `orch.approve` with TASK and `orch.tests` with TASK, in one call. `approve` starts the coder `<ID>` on
    top of the skeleton branch. Run the tester steps, then continue with build step 2.
-2. In build step 3, also check that the code follows spec/:
-   - the .check.ts files exist and tsc covers them;
-   - every Ensures and @throws has a test;
-   - `orch.diff` of `<ID>` changes no skeleton file in spec/, and adds only *.check.ts there.
+2. In build step 3, run `orch.check({ stage: 'code' })` first: it checks the regions, spec/, the tester's
+   files, the signatures, every contract predicate and the tests. Failed and not `exhausted`:
+   `orch.rework` with its `notes` exactly (they name the failing components only), then build step 2. These
+   rounds count against `policy.checkAttempts` per component, not against your 2 rework rounds.
+   `exhausted`: report as needs-user. Only when it passes, judge the rest of build step 3.
 
 With PARTS (a list of `{ part, files }`, file-disjoint):
 1. Start every part at once with `orch.part`, using the same repo/base/model as the skeleton run.

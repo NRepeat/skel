@@ -31,6 +31,15 @@ On top of the paper, skel runs three agents on three branches:
 - **tester**: writes tests from the contract only, and they must fail on the stubs;
 - **coder**: builds on the frozen skeleton and may not change the specs or the tests.
 
+The model describes as little as it can and writes code. Every guarantee in a stub is an executable
+predicate beside it (TypeScript `contract({ requires, ensures, throws })`, Python `@requires` /
+`@ensures` / `@raises`, Go and Rust predicate functions), and the source files come with one
+`@skel:begin/end` region per function for the coder to fill. A script, `skel-check` (`orch.check`),
+checks the skeleton and then runs every predicate on the code before any LLM judges it. A failure goes
+back to that one component with its counterexample, as `post_conditions` do in strands-labs/ai-functions.
+You can also write the skeleton yourself (human mode): describe the functions in pseudocode, a typed
+signature with a docstring or prose, in your own language, and the agent only formalizes it.
+
 There is a gate at every stage. The full method, the paper's results, our additions and why each choice
 was made are in **[docs/method.md](docs/method.md)**.
 
@@ -48,8 +57,9 @@ was made are in **[docs/method.md](docs/method.md)**.
   ├── workflows/              task (the whole cycle) · prompt · skeleton · tests · implement · gate
   │                           ship · question · setup · drop · handoff · status
   ├── references/             contracts · branches · tester · gates · models · policy
-  ├── templates/              skeleton.d.ts · skeleton.go · INVARIANTS.md · coder-prompt.md
-  │                           agent-summary.md · delivery-report.md · handoff.md
+  ├── templates/              skeleton.d.ts/.contract.ts/.impl.ts · skeleton_contract.py · skeleton.go
+  │                           contracts.go · skeleton.rs · skeleton_contract.rs · skeleton.pseudo.md
+  │                           INVARIANTS.md · coder-prompt.md · agent-summary.md · delivery-report.md · handoff.md
   └── core/ bin/ workspace/ docs/ examples/
   ```
 - **Task state in files:** `.skel/tasks/<id>/state.json` (phase, agents, prompt, approvals, rounds per
@@ -96,7 +106,7 @@ git clone <skel repo> && cd skel && npm link
 
 # 2. once per machine
 skel install --dry-run               # see every step first
-skel install                         # asks three questions, then installs
+skel install                         # asks four questions, then installs
 
 # 3. per project, in its folder
 skel init                            # ./.skel/ config + one import line in ./CLAUDE.md
@@ -109,13 +119,16 @@ In a terminal, `skel install` asks, one line each, Enter takes the default:
    macOS Keychain right away (`skel tracker key`: typed, never echoed).
 3. **Sandbox:** auto (default), docker, deno or off. It shows what it found first: Docker installed
    or running, the `orch-sandbox` image built, Deno on PATH.
+4. **Who writes the skeleton:** the skeleton agent (default), or you (human mode: you describe the
+   functions, the agent formalizes them; `docs/workflow.md`, "Writing the skeleton yourself"). Any
+   task can still switch.
 
 Flags answer them instead: `--global` / `--local`, `--tracker <none|linear|github>`,
-`--sandbox <auto|docker|deno|off>`; `--yes` (or no terminal, as in CI) takes the defaults for the
-rest. Example: `skel install --local --yes --tracker none --sandbox deno`.
+`--sandbox <auto|docker|deno|off>`, `--skeleton <agent|human>`; `--yes` (or no terminal, as in CI)
+takes the defaults for the rest. Example: `skel install --local --yes --tracker none --sandbox deno`.
 
-The tracker and sandbox answers are defaults for projects: there is no project at install time, so
-they go to `~/.claude/skel/defaults/{tracker,policy}.json`, and `skel init` copies those instead of
+The tracker, sandbox and skeleton answers are defaults for projects: there is no project at install
+time, so they go to `~/.claude/skel/defaults/{tracker,policy,agents}.json`, and `skel init` copies those instead of
 the examples when it creates a project's `.skel/`. A `--local` install into a folder that already
 has `.skel/` also writes the answers given into it. Change one project later with
 `skel config set tracker.adapter …` / `skel config set policy.sandbox …`. Without an answer, a

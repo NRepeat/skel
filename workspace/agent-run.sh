@@ -67,7 +67,9 @@ if [[ ! -d $wt ]]; then
   elif git -C "$repo" show-ref -q --verify "refs/remotes/origin/$branch"; then
     git -C "$repo" worktree add -q -b "$branch" "$wt" "origin/$branch"
   else
-    git -C "$repo" worktree add -q -b "$branch" "$wt" "$base"
+    # --no-track: no upstream written to the repo's config, so two agents started at once (tester + coder)
+    # do not race on its lock; agent-ship sets the upstream with push -u.
+    git -C "$repo" worktree add -q --no-track -b "$branch" "$wt" "$base"
   fi
 fi
 

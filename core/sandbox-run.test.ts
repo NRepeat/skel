@@ -98,6 +98,12 @@ test('the read-only door refuses every method that changes something', async () 
   assert.equal(orchRead.diff, orch.diff)
   for (const m of ['similar', 'remember']) assert.equal(m in orch, false, `task memory is gone: ${m}`)
   await assert.rejects(() => orchRead.state({ id: 'A-1', set: { phase: 'x' } }), /read-only door/)
+  // check is a read: the read door has it (without attempt counting); pseudo reads, never writes.
+  assert.equal(typeof orchRead.check, 'function')
+  assert.match((await execute(`await orch.check({ workspace: 'x', id: 'A-1', stage: 'deploy' })`, orchRead)).output, /stage must be/)
+  await assert.rejects(() => orchRead.pseudo({ id: 'A-1', text: 'x' }), /read-only door/)
+  const { ORCH_READ_TYPES } = await import('./orch.ts')
+  assert.match(ORCH_READ_TYPES, /check\(input/)
 })
 
 test('task state: merged under SKEL_HOME/tasks/<id>, gates appended and counted; bad input refused', async () => {
@@ -191,6 +197,8 @@ test('policy: defaults fill in, bad values are refused, merge needs ship=merge',
   assert.equal(c.policy.agentLanguage, 'English')
   assert.equal(c.policy.sandbox, 'auto')
   assert.equal(c.agents.skeleton.model, 'opus')
+  assert.equal(c.agents.skeleton.mode, 'agent')
+  assert.equal(c.policy.checkAttempts, 3)
   assert.equal(c.agents.coder.model, 'sonnet')
   assert.equal(c.agents.critic.enabled, true)
   assert.equal(c.agents.gate.enabled, true)
@@ -210,6 +218,11 @@ test('policy: defaults fill in, bad values are refused, merge needs ship=merge',
     ['agents.json', { coder: { runtime: 'custom', cmd: 'x' } }, /agents\.coder\.cmd/],
     ['agents.json', { critic: { enabled: 'yes' } }, /agents\.critic\.enabled/],
     ['tracker.json', { adapter: 'trello' }, /tracker\.adapter/],
+    ['agents.json', { skeleton: { mode: 'pair' } }, /agents\.skeleton\.mode/],
+    ['agents.json', { coder: { mode: 'human' } }, /agents\.coder\.mode/],
+    ['policy.json', { checkAttempts: 0 }, /policy\.checkAttempts/],
+    ['projects.json', { projects: {}, repos: {}, check: { w: { deploy: 'x' } } }, /projects\.check\.w\.deploy/],
+    ['projects.json', { projects: {}, repos: {}, check: { w: { test: 'a\nb' } } }, /projects\.check\.w\.test/],
   ] as const) {
     home({ [f]: bad })
     await assert.rejects(() => loadConfig(), msg)
@@ -247,6 +260,10 @@ test('local backend: a workspace in projects.json `local` runs on this machine',
     const r = await orch.agents({ workspace: 'demo-local' }).catch((e: Error) => e.message)
     assert.ok(Array.isArray(r) || /agent-ls|ENOENT/.test(String(r)), String(r))
   } finally { delete process.env.SKEL_HOME }
+  // A local agent is its own Claude Code session, not a child of the one that runs skel code.
+  const { agentEnv } = await import('./orch.ts')
+  assert.deepEqual(agentEnv({ PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CODE_ENTRYPOINT: 'delta', CLAUDE_CONFIG_DIR: '/c', HOME: '/h' }),
+    { PATH: '/bin', CLAUDE_CONFIG_DIR: '/c', HOME: '/h' })
 })
 
 test('orch rejects bad input before touching Coder', async () => {
@@ -286,7 +303,7 @@ test('the tester writes tests from the contract, red before any code; the coder 
   const { testsRule, testsBranch, skeletonBranch, verifyRule } = await import('./orch.ts')
   assert.equal(testsBranch('A-1'), 'agent/A-1-tests')
   const withSkeleton = testsRule('A-1', skeletonBranch('A-1'))
-  for (const part of ['Ensures', '@throws', 'INVARIANTS.md', 'Never look at the implementation', 'agent/A-1', 'throwaway stubs',
+  for (const part of ['Ensures', '@throws', 'INVARIANTS.md', 'Never look at the implementation', 'agent/A-1', 'restore the source files', 'executable predicate',
     'at least one test per stub', 'intermediate values', 'end-to-end tests only for the',
     'FAIL on an assertion', 'A-1: tests', '## Test files', '## Verification', 'A-1-tests/verify/red.log', 'STOP'])
     assert.ok(withSkeleton.includes(part), `skeleton-mode tester rule mentions ${part}`)
@@ -300,9 +317,17 @@ test('the tester writes tests from the contract, red before any code; the coder 
 test('the skeleton rule asks for structure only; implementing carries the verification rule', async () => {
   const { skeletonRule, verifyRule } = await import('./orch.ts')
   const s = skeletonRule('A-1')
-  for (const part of ['spec/', '@throws', 'Ensures:', 'INVARIANTS.md', 'A-1: skeleton', 'STOP', 'Contracts terse', 'most complex functions', 'intermediate values'])
+  for (const part of ['spec/', '@throws', 'Ensures:', 'INVARIANTS.md', 'A-1: skeleton', 'STOP', 'Prose minimal', 'Complex functions first', 'intermediate values',
+    'contract<typeof Spec.parse>', 'skel-check helper ts > spec/_skel.ts', '@raises(ParseError', 'skel-check helper go', 'todo!("skeleton")',
+    '// @skel:begin parse', '// @skel:end parse', 'skel-check skeleton --base', '## Planned tests'])
     assert.ok(s.includes(part), `skeleton rule mentions ${part}`)
   assert.ok(!s.includes('## Verification (mandatory'), 'no verification demanded before any code exists')
+  assert.ok(!s.includes('human mode'), 'agent mode carries no human-mode text')
+  // Human mode: formalize the user's description 1:1; gaps become proposals, never inventions.
+  const h = skeletonRule('A-1', 'parse(text) -> items\n  @ensures КОГДА пусто ТО []', 'English')
+  for (const part of ['human mode', 'formalize it, decide nothing', 'exactly as written', 'Add no', 'in English', 'КОГДА/ТО',
+    'question.md (kind: question)', 'concrete additions', 'accepted description', '1:1', 'parse(text) -> items', 'skel-check skeleton'])
+    assert.ok(h.includes(part), `human-mode rule mentions ${part}`)
   for (const part of ['## Verification', 'erosion', 'CC > 10'])
     assert.ok(verifyRule('A-1').includes(part), `verify rule mentions ${part}`)
 })
@@ -321,11 +346,41 @@ test('skeleton runs in the skeleton role (Opus by default), unless the caller pi
   assert.equal(DEFAULT_AGENTS.coder.model, 'sonnet')
 })
 
+test('human mode: the user\'s description is saved word for word and goes to the skeleton agent, from config or per task', async () => {
+  const { mkdtempSync, writeFileSync, readFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { orch } = await import('./orch.ts')
+  const d = mkdtempSync(join(tmpdir(), 'skel-human-'))
+  writeFileSync(join(d, 'projects.json'), JSON.stringify({ projects: {}, repos: {} }))
+  writeFileSync(join(d, 'agents.json'), JSON.stringify({ skeleton: { mode: 'human' } }))
+  process.env.SKEL_HOME = d
+  const rules: string[] = []
+  const run = orch.run
+  orch.run = async (input) => { rules.push(input.rule(input.id)); return 'ok' }
+  try {
+    await assert.rejects(() => orch.skeleton({ workspace: 'w', id: 'H-1', task: 't' }), /no description from the user/)
+    const text = 'parseCode(code) -> percent\n  @raises InvalidCode КОГДА нет дефиса'
+    await orch.skeleton({ workspace: 'w', id: 'H-1', task: 't', pseudo: text })
+    assert.equal(readFileSync(join(d, 'tasks', 'H-1', 'skeleton.pseudo.md'), 'utf8'), text + '\n')
+    assert.equal(await orch.pseudo({ id: 'H-1' }), text + '\n')
+    assert.ok(rules[0].includes('formalize it, decide nothing') && rules[0].includes(text))
+    // A task can switch back to the agent ("design it yourself"), or to human with the config on agent.
+    await orch.state({ id: 'H-1', set: { skeletonMode: 'agent' } })
+    await orch.skeleton({ workspace: 'w', id: 'H-1', task: 't' })
+    assert.ok(!rules[1].includes('human mode'))
+    await orch.state({ id: 'H-1', set: { skeletonMode: 'pair' } })
+    await assert.rejects(() => orch.skeleton({ workspace: 'w', id: 'H-1', task: 't' }), /skeletonMode must be/)
+    await assert.rejects(() => orch.pseudo({ id: 'H-1', text: ' ' }), /text is empty/)
+  } finally { orch.run = run; delete process.env.SKEL_HOME }
+})
+
 test('the coder treats the skeleton branch as the fixed reference', async () => {
   const { implementRule, skeletonBranch } = await import('./orch.ts')
   assert.equal(skeletonBranch('A-1'), 'agent/A-1-skeleton')
   const r = implementRule('A-1', skeletonBranch('A-1'))
-  for (const part of ['--diff-filter=MDR agent/A-1-skeleton -- spec/', 'Never change or delete its files in spec/', 'question.md', '## Verification'])
+  for (const part of ['--diff-filter=MDR agent/A-1-skeleton -- spec/', 'Never change or delete its files in spec/', 'question.md', '## Verification',
+    'ONLY inside the `@skel:begin <fn>`', 'imports and nothing else', 'skel-check code --base', '--skeleton agent/A-1-skeleton'])
     assert.ok(r.includes(part), `implement rule mentions ${part}`)
 })
 

@@ -26,17 +26,23 @@ a reference-free judge with a rubric backed by evidence.
 ## Mechanical first, LLM second (Prop 3.2)
 
 An informal judge helps only when its error rate ε is far below the agent's failure rate; vague
-contracts let violations through however good the judge. So at the code gate:
-1. **Mechanical**, from the coder's `## Verification`: tests pass, tsc over `spec/*.check.ts`, the
-   mutation score of the tester's tests, **erosion** (sum of CC over functions with CC > 10, divided by
-   the sum of CC over all changed functions). A failed test or tsc fails the gate before anything else.
-2. **LLM**: the checklist and rubric.
+contracts let violations through however good the judge. So at the skeleton and code gates:
+1. **`orch.check`** (skel-check in the agent's worktree, `contracts.md` lists what it verifies): the
+   executable contracts and the structure, checked by a script. Any failure goes straight back to the
+   agent with the exact rule and counterexample, no LLM involved, like ai-functions `post_conditions`:
+   the failing component only, up to `policy.checkAttempts` (default 3) failed checks per component,
+   then to the user (`exhausted`).
+2. **LLM**, only when the check passed: skel-critic and skel-gate judge what a script cannot: fit to the
+   task and the user's words, simplicity, composability and seams, observability, test quality,
+   conventions. skel-gate never re-scores what the check verified (contract entries, label pairing,
+   terseness counts, markers, spec/ frozen, tests passing). At the code gate it still reads the mutation
+   score and erosion from the coder's `## Verification`.
 
 ## Per-component rework (Prop 3.1)
 
 Retrying the whole program costs the product of the failure odds; retrying one component costs their
 sum. So every rework note names its component (file and function, or stub, or the tester's file), and
-the rework touches only those:
+the rework touches only those. orch.check writes such notes itself (`notes`). For the LLM notes:
 - a note on the tester's tests -> skel-runner PHASE `tests-rework`;
 - a note on the code -> PHASE `rework`;
 - a note on a stub or invariant -> PHASE `skeleton-rework` (before approval) or, after approval, the

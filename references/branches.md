@@ -1,20 +1,20 @@
 # Three agents, three branches
 
 ```
-main ──┬─▶ agent/<ID>-skeleton   skeleton agent (Opus): spec/ only, then STOP
-       │        │ ◀── gate (skel-critic + skel-gate) ◀── user: yes / edits
+main ──┬─▶ agent/<ID>-skeleton   skeleton agent (Opus): spec/ + empty region files, then STOP
+       │        │ ◀── orch.check, then gate (skel-critic + skel-gate) ◀── user: yes / edits
        │        │  (frozen from here on)
        │        ├─▶ agent/<ID>-tests   tester (Sonnet): tests from the contract, red on the stubs
-       │        └─▶ agent/<ID>         coder (Sonnet): implements; merges the tests; makes them green
-       │                 │ ◀── code gate: mechanical checks, then LLM review, per component
+       │        └─▶ agent/<ID>         coder (Sonnet): fills the regions; merges the tests; makes them green
+       │                 │ ◀── code gate: orch.check (every predicate), then LLM review, per component
        └──────────────── PR ◀── reviewer loop ◀── user: ship ──▶ user merges
 ```
 
 | Agent id | Branch | Started by | Writes |
 |---|---|---|---|
-| `<ID>-skeleton` | `agent/<ID>-skeleton` | `orch.skeleton` | `spec/` only |
+| `<ID>-skeleton` | `agent/<ID>-skeleton` | `orch.skeleton` | `spec/`, and source files holding only `@skel` regions with empty bodies |
 | `<ID>-tests` | `agent/<ID>-tests` | `orch.tests` | test files only |
-| `<ID>` | `agent/<ID>` | `orch.approve` (new logic) or `orch.run` (small fix) | the code |
+| `<ID>` | `agent/<ID>` | `orch.approve` (new logic) or `orch.run` (small fix) | the code: inside the regions (+ imports) |
 | `<ID>-<part>` | `agent/<ID>-<part>` | `orch.part` | only its files |
 
 Each has its own Delta thread (or `orch.open` editor link). The user sees the skeleton diff alone

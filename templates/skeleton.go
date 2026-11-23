@@ -1,5 +1,7 @@
 // spec/<path>/<file>.go — the stub of <path>/<file>.go. Signatures and types; every body panics.
 // Contracts terse: one fact per line, Ensures as WHEN/THEN. Complex functions first.
+// Beside it: contracts.go (templates/contracts.go). <path>/<file>.go holds the same declarations and one
+// region per function: `// @skel:begin Parse` / func Parse(…) { panic("skeleton") } / `// @skel:end Parse`.
 package parser
 
 import "errors"

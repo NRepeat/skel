@@ -36,6 +36,19 @@ Where `skel code` runs the JavaScript (`skel doctor` prints the active mode and,
 
 Change it with `skel config set policy.sandbox <mode>`, and only on the user's word.
 
+## Mechanical check
+
+`checkAttempts` (default 3, 1..10): how many times `orch.check` may fail on one component before it
+stops going back to the agent and comes to the user (`exhausted`), like ai-functions `max_attempts`.
+The commands it runs per workspace: `projects.check.<workspace>.test` (else `npm test`, `go test ./...`
+or pytest, detected) and `.mutation` (none by default).
+
+## Who writes the skeleton
+
+`agents.skeleton.mode`: `agent` (default) or `human`, set by `skel install --skeleton`, `/skel:setup` or
+`skel config set`. One task overrides it with `orch.state({ id, set: { skeletonMode } })` when the user
+says "I'll write the skeleton" (or "you design it").
+
 ## Roles
 
 Skip `skel-critic` when `agents.critic.enabled` is false and `skel-gate` when `agents.gate.enabled` is

@@ -29,6 +29,9 @@ declare const orch: {
    *   reply: { language: 'auto' | <name>, style: 'concise' | 'detailed' } — how to answer the user
    *   agentLanguage — what agents write comments, commits, PRs and summaries in (passed to every run)
    *   sandbox: 'auto' | 'docker' | 'deno' | 'off' — where this very code runs
+   *   checkAttempts — failed check() rounds per component before it goes to the user (default 3)
+   * agents.skeleton.mode: 'agent' (default) | 'human' (the user writes the skeleton; a task overrides it with
+   * state({ id, set: { skeletonMode } })); check: workspace -> { test, mutation } commands for check().
    */
   config(): Promise<{ projects: Record<string, unknown>; repos: Record<string, unknown>; preview_url?: Record<string, string>; policy: { ship: 'pr' | 'merge'; status: { mode: 'on-change' | 'interval' | 'off'; intervalMin: number }; reply: { language: string; style: 'concise' | 'detailed' }; agentLanguage: string; sandbox: 'auto' | 'docker' | 'deno' | 'off' }; [k: string]: unknown }>
   /** Same as config(); kept for older prompts. */
@@ -68,8 +71,25 @@ declare const orch: {
    * planned tests. It commits and stops. wait()/diff()/summary() it with id '<id>-skeleton'. The user's
    * edits go through rework({ id: '<id>-skeleton' }). On the user's yes call approve().
    * model defaults to opus here (user rule: Opus writes skeletons; Sonnet, or Haiku for trivial parts, implements).
+   * It also writes spec/<path>.contract.ts (executable contracts) and the implementation files with one
+   * @skel:begin/@skel:end region per function. Human mode (agents.skeleton.mode 'human', or the task state's
+   * skeletonMode 'human'): the user describes the functions and the agent only formalizes that description;
+   * pass it as pseudo (saved like pseudo()) or save it first with pseudo().
    */
-  skeleton(input: { workspace: string; id: string; task: string; repo?: string; base?: string; model?: 'sonnet' | 'opus' | 'haiku' }): Promise<string>
+  skeleton(input: { workspace: string; id: string; task: string; repo?: string; base?: string; model?: 'sonnet' | 'opus' | 'haiku'; pseudo?: string }): Promise<string>
+  /**
+   * The mechanical gate, run by skel-check in the agent's worktree: stage 'skeleton' checks <id>-skeleton
+   * (only spec/ + marker files, every function has a contract whose labels and errors match the stub, terse
+   * docs, INVARIANTS.md, planned tests, tsc; in human mode 1:1 with the user's description), stage 'code'
+   * checks <id> (regions filled, nothing outside them but imports, spec/ frozen, tsc over .check.ts, every
+   * contract predicate run on the implementation, the project's tests, the mutation command if configured).
+   * Run it before any LLM judge. On failure, notes is the rework text for exactly the failing components;
+   * attempts counts failed checks per component, exhausted lists those at policy.checkAttempts (default 3):
+   * bring those to the user instead of another rework.
+   */
+  check(input: { workspace: string; id: string; stage: 'skeleton' | 'code' }): Promise<{ passed: boolean; failures: { component: string; rule: string; detail: string; counterexample?: string }[]; skipped: string[]; checked: string[]; mutation?: string; attempts: Record<string, number>; exhausted: string[]; notes: string | null }>
+  /** The user's own skeleton description (human mode), <SKEL_HOME>/tasks/<id>/skeleton.pseudo.md: read it (null when none), or save text word for word. */
+  pseudo(input: { id: string; text?: string }): Promise<string | null>
   /**
    * The user approved the skeleton: starts the coder <id> (branch agent/<id>, its own Delta thread) on
    * top of agent/<id>-skeleton. Pass the approved prompt again as task. The skeleton branch is the fixed
@@ -221,11 +241,20 @@ async function localRepo(workspace: string): Promise<string | null> {
   return typeof p === 'string' ? p.replace(/^~(?=\/|$)/, homedir()) : null
 }
 export const agentHome = async (workspace: string) => (await localRepo(workspace)) ? homedir() : '/home/coder'
+/**
+ * The environment for a local agent: this process's, minus the Claude Code session it runs inside (skel
+ * code is called from one). An agent that inherits CLAUDE_CODE_CHILD_SESSION, the entrypoint or the
+ * messaging token is treated as that session's child and writes no transcript of its own, so deliver()
+ * never sees its messages land. CLAUDE_CONFIG_DIR stays: it is the user's choice of config.
+ */
+export function agentEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !/^CLAUDE/.test(k) || k === 'CLAUDE_CONFIG_DIR'))
+}
 function local(command: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command[0], command.slice(1), {
       cwd: homedir(), stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, PATH: `${SCRIPTS}:${process.env.PATH}`, SKEL_BACKEND: 'local' },
+      env: { ...agentEnv(process.env), PATH: `${SCRIPTS}:${process.env.PATH}`, SKEL_BACKEND: 'local' },
     })
     let out = '', err = ''
     child.stdout.on('data', (d) => (out += d))
@@ -253,34 +282,82 @@ summary.md MUST contain a section "## Verification" that lists every check: the 
  * Skeleton coding (after "Skeleton Coding", arXiv 2610.38214, and the spec/ + INVARIANTS.md layout
  * of strands-labs/ai-functions): structure as code first, reviewed by the user, implementation after.
  */
-export const skeletonRule = (id: string) => `
+export const skeletonRule = (id: string, pseudo: string | null = null, language = 'English') => `${pseudo === null ? '' : `
+## The user wrote this skeleton (human mode): formalize it, decide nothing
+Below is the user's own description of the functions, in any of three forms per function: pseudocode
+\`name(a, b) -> result\` with @requires / @ensures / @raises lines; a typed signature in the project's language
+with a docstring or doc comment; or free prose. The text may be in any language (WHEN/THEN, КОГДА/ТО, …);
+only the keywords @requires, @ensures, @raises are fixed.
+- Keep every function, parameter, type and error name exactly as written, in the same order. Add no
+  function, parameter, error or guarantee of your own, and drop none.
+- Write the contract prose and labels in ${language}: one @ensures -> one Ensures line + one predicate, one
+  @requires -> one requires entry, one @raises -> one @throws + one throws entry. A docstring becomes the
+  one-line doc.
+- Gaps: a function with no signature, no checkable guarantee, a vague one, or an error with no name. Do not
+  invent and do not reject. Before writing any file, write question.md (kind: question) with numbered,
+  concrete additions to the description, each as the line to add, for example:
+    1. applyCode: add "@ensures WHEN qty is 0 THEN total 0"?
+    2. parseCode: name the error for an empty code: "@raises EmptyCode WHEN code is empty"?
+    3. total (prose only): signature "total(items: Item[]): number"?
+  and stop. The answer holds the accepted description: formalize exactly that.
+- skel-check compares spec/ with the accepted description 1:1: names, arity, types where given, the number
+  of @requires and @ensures, the error names.
+
+### The user's description
+${pseudo.trim()}
+`}
 ## Skeleton first (user rule) — in this run write ONLY the skeleton, no implementation
-The user reviews the structure before any code is written. Produce it as code, commit it, and stop.
-- Stubs live under spec/, mirroring the source path (spec/src/features/x/api.d.ts for src/features/x/api.ts).
-  TypeScript: .d.ts with \`export declare function\`, \`export declare class\`, \`export type\`, \`export declare const\`.
-  Go: a .go file under spec/ with the signatures and \`panic("skeleton")\` bodies. Other languages: their stub form.
-- Only what this change adds or changes: modules, data types and shapes, function/method signatures, constants.
-  Keep it short: state the decisions an implementer needs, nothing else. Prefer the smallest structure that
-  solves the task — no class where a function does, no new layer for one call site, no speculative options.
-- Contracts terse, always: no filler, no articles, fragments OK, one fact per line. Detailed prose contracts
-  lower the implementer's accuracy (Skeleton Coding, Fig. 9), most for small models.
-- Every function/method gets a doc comment:
-    one line: what + why;
-    @param / @returns, a few words each;
-    @throws — EVERY error it can raise, each a named error type (declare those types in the skeleton too);
-    Ensures: — post-conditions, one per line, "WHEN <situation> THEN <result>", a few words each.
-  Ensures go first to the most complex functions; a trivial getter or mapper may have none.
-- Expose intermediate values in the signatures, so each component can be tested on its own: no one big
-  function hiding its steps.
-- Rules that two or more modules must agree on go to spec/INVARIANTS.md (create it if missing):
+The user reviews the structure before any code is written; a script (skel-check), not a model, checks it and
+later the code against it. Write it as code, commit it, and stop.
+- Stubs under spec/, mirroring the source path (spec/src/x/api.d.ts for src/x/api.ts): signatures, types,
+  constants, error types; no bodies. TypeScript: .d.ts. Python: spec/<path>_contract.py (below). Go: a .go file
+  in spec/<pkg>/ with \`panic("skeleton")\` bodies. Rust: spec/<path>.rs with \`todo!("skeleton")\` bodies.
+- Only what this change adds or changes. The smallest structure that solves the task: no class where a function
+  does, no layer for one call site, no speculative options. Expose intermediate values in the signatures, so
+  each component can be tested on its own.
+- Prose minimal: the model describes as little as it can; the predicate is the truth. Each function's doc is
+  one line (what + why), @param/@returns a few words, @throws EVERY error it can raise (named, declared in the
+  skeleton), and Ensures: one line each, "WHEN <situation> THEN <result>". Detailed prose lowers the
+  implementer's accuracy (Skeleton Coding, Fig. 9). Complex functions first; a trivial one may have no Ensures.
+- Executable contracts, one entry per exported function, its labels the Ensures lines word for word:
+  TypeScript, spec/<path>.contract.ts:
+      import type * as Spec from './<name>'
+      import { contract } from '<relative path to spec/>_skel.ts'
+      export const parse = contract<typeof Spec.parse>({
+        examples: [[''], ['a=1'], ['oops']],   // inputs: cover every Ensures and every @throws
+        ensures: [['WHEN text empty THEN items []', (r, text) => text !== '' || r.items.length === 0]],
+        throws: [['ParseError', (text) => …]],  // thrown exactly when this holds, never otherwise
+      })
+    (requires: [[label, pred]] for preconditions; arbitraries: (fc) => [fc.string()] when the repo has
+    fast-check). Write the helper with \`skel-check helper ts > spec/_skel.ts\`; never edit it.
+  Python, spec/<path>_contract.py holds the stubs themselves (body \`...\`, one-line docstring), decorated:
+    @examples(("",), ("a=1",)) @requires(label, pred) @ensures(label, lambda r, text: …) @raises(ParseError,
+    when=lambda text: …), imported from spec._skel (\`skel-check helper py > spec/_skel.py\`); declare the
+    error classes in that file.
+  Go, spec/<pkg>/contracts.go: \`skel-check helper go\` (PKG -> the package) and one SkelContracts entry per
+    exported function: Fn, Examples, Ensures {label, func(out, in []any) bool}, Throws {name, err, when}.
+  Rust, spec/<path>_contract.rs: pub fns examples_<fn>() -> Vec<(args,)>, ensures_<fn>__<what>(args, &out)
+    with the Ensures line as its \`///\` doc, raises_<fn>__<Variant>(args) -> bool, requires_<fn>__<what>.
+- The implementation files too, empty: each source file the stubs mirror, with the same types, constants and
+  error types, and one region per function holding the signature and the skeleton body only:
+      // @skel:begin parse
+      export function parse(text) {
+        throw new Error('skeleton')
+      }
+      // @skel:end parse
+  (Python \`# @skel:begin parse\` … \`raise NotImplementedError\`; Go \`panic("skeleton")\`; Rust
+  \`todo!("skeleton")\`). No logic outside the regions: the coder writes only inside them. An existing file
+  may only gain an import or a \`mod x;\` line.
+- Rules that two or more modules must agree on go to spec/INVARIANTS.md:
     ## I<n> — <short title>
     <the rule>. <what breaks if it is violated>.
     Must agree: <the functions/classes/modules involved>
-  A rule about one function stays in its Ensures, not here.
-- Tests you will write: list them in summary.md, one line each, mapped to the Ensures/@throws they prove.
-- Commit with the message "${id}: skeleton". Then write summary.md with: the skeleton files, a 3–6 line
-  overview of the design, the decisions the user should check, and the planned tests. Then STOP and wait —
-  do not start implementing until the user approves.`
+- Commit with the message "${id}: skeleton". Then write summary.md: the skeleton files, a 3–6 line overview,
+  the decisions the user should check, and "## Planned tests", one line each, quoting the Ensures line or
+  naming the error it proves.
+- Then run \`skel-check skeleton --base "$(cat /home/coder/.agents/${id}/base)" --summary
+  /home/coder/.agents/${id}/summary.md\` in your worktree, fix every failure it lists and commit again, until
+  it prints "passed": true. Then STOP and wait: do not implement until the user approves.`
 
 /** The approved skeleton's branch: written by the skeleton agent, frozen once the user approves it. */
 export const skeletonBranch = (id: string) => `agent/${id}-skeleton`
@@ -291,15 +368,22 @@ export const implementRule = (id: string, skeleton: string) => `
   Never change or delete its files in spec/ (stubs, INVARIANTS.md); the only files you add there are the
   *.check.ts proofs below. Before every commit run \`git diff --name-only --diff-filter=MDR ${skeleton} -- spec/\`:
   it must print nothing.
+- Write code ONLY inside the \`@skel:begin <fn>\` … \`@skel:end <fn>\` regions the skeleton left in the source
+  files, replacing the skeleton body; outside them you may add imports and nothing else. Keep the markers.
+  A helper you need goes inside the region of the function that uses it. Tests go in test files.
 - Implement exactly to spec/: the same signatures and types, every @throws raised as declared, every
-  Ensures line and every INVARIANTS rule held. If the skeleton turns out to be wrong or incomplete, do not work
-  around it: write question.md (kind: question) saying what is wrong and what you would change, and stop.
+  Ensures line and every INVARIANTS rule held. The executable contracts next to the stubs
+  (spec/**/*.contract.ts, *_contract.py, contracts.go, *_contract.rs) are the truth: skel-check runs every
+  predicate on your code. If the skeleton turns out to be wrong or incomplete, do not work around it: write
+  question.md (kind: question) saying what is wrong and what you would change, and stop.
 - Prove the code matches spec/ with the type checker. TypeScript: next to each stub add spec/<path>.check.ts:
     import type * as Spec from './<name>'
     import * as Impl from '<relative path to the source module>'
     export const matches: typeof Spec = Impl
-  and make sure tsc covers it (it fails when a signature drifts). Go: the package builds against the
-  skeleton's signatures. Write one test per Ensures line and per @throws.
+  (Go, Python and Rust: skel-check compares the signatures itself.)
+- Before summary.md run \`skel-check code --base "$(cat /home/coder/.agents/${id}/base)" --skeleton ${skeleton}\`
+  in your worktree and fix every failure (each names the component, the rule and a counterexample) until it
+  prints "passed": true. Put its result in "## Verification".
 - spec/ stays in the repository: a later task changes its skeleton first.
 ${verifyRule(id)}`
 
@@ -316,8 +400,8 @@ export const testsRule = (id: string, skeleton: string | null) => `
 Another agent implements this change in parallel. Your tests are the independent check of its work, so they
 come from the contract, never from code.
 - Sources: the acceptance criteria in the task above${skeleton ? `, every Ensures line and every @throws in
-  spec/ (the approved skeleton), and every rule in spec/INVARIANTS.md` : ''}. At least one test per item; name
-  each test after what it proves.
+  spec/ (the approved skeleton) with its executable predicate in the contract file beside the stub, and every
+  rule in spec/INVARIANTS.md` : ''}. At least one test per item; name each test after what it proves.
 - Test locally, component by component: ${skeleton
     ? `at least one test per stub in spec/ that has Ensures or @throws, against that
   function's own contract, asserting the intermediate values its signature exposes. A fault in one component can
@@ -332,11 +416,11 @@ come from the contract, never from code.
   helpers. Do not edit source files${skeleton ? ', spec/' : ''}, configs, or existing tests. Test behaviour through
   the public ${skeleton ? 'signatures in spec/' : 'interface'}, not internals; never mock the module under test.
 - Prove the tests are red. ${skeleton
-    ? `The source modules do not exist yet. Create throwaway stubs at the source paths spec/ mirrors, with the
-  exact signatures from spec/ and every body returning the empty value of its return type ('', 0, false, [], {},
-  null, undefined, or a Promise of it), never throwing. Run your tests against them:
+    ? `The source files hold only @skel regions with throwing bodies. In your worktree, replace each region's
+  body for the run with one returning the empty value of its return type ('', 0, false, [], {}, null,
+  undefined, or a Promise of it), never throwing. Run your tests against that:
   every test must FAIL on an assertion, not on an import, compile or type error.
-  Then delete the stubs; they are never committed.`
+  Then restore the source files (\`git checkout -- <files>\`); that change is never committed.`
     : `Run them against the current code:
   every test must FAIL on an assertion, not on an import, compile or type error. That failure is the bug, reproduced.`}
   A test that passes here checks nothing: rewrite it until it fails for the reason it exists.
@@ -388,15 +472,18 @@ export const DEFAULT_POLICY = {
   // Where `skel code` runs the snippet: 'auto' (docker if its image is built, else deno) | 'docker'
   // (container + Deno) | 'deno' (Deno on the host, no permissions) | 'off' (node:vm, NOT a boundary).
   sandbox: 'auto',
+  // orch.check failures per component before it goes to the user instead of another rework (ai-functions max_attempts).
+  checkAttempts: 3,
 }
 type AgentRole = 'skeleton' | 'coder' | 'tester' | 'critic' | 'gate' | 'reviewer'
-type AgentConf = { runtime: 'claude' | 'custom'; model: string; effort?: string; cmd?: string; enabled: boolean; prompt?: string }
+// mode (skeleton only): 'agent' designs the skeleton; 'human' = the user describes the functions, the agent only formalizes.
+type AgentConf = { runtime: 'claude' | 'custom'; model: string; effort?: string; cmd?: string; enabled: boolean; prompt?: string; mode?: 'agent' | 'human' }
 // Coding agents (skeleton, coder, tester) run in workspaces; critic and gate are the orchestrator's
 // subagents; reviewer reviews the PR. Each takes extra instructions: `prompt` here, the file
 // <SKEL_HOME>/prompts/<role>.md, and for coding agents also SKEL.md at the repo root.
 // Skeleton Coding (Fig. 5): a strong model writes the structure, a cheaper one fills it in.
 export const DEFAULT_AGENTS: Record<AgentRole, AgentConf> = {
-  skeleton: { runtime: 'claude', model: 'opus', effort: 'high', enabled: true },
+  skeleton: { runtime: 'claude', model: 'opus', effort: 'high', enabled: true, mode: 'agent' },
   coder: { runtime: 'claude', model: 'sonnet', enabled: true },
   tester: { runtime: 'claude', model: 'sonnet', enabled: true },
   critic: { runtime: 'claude', model: 'sonnet', enabled: true },
@@ -488,6 +575,11 @@ export async function loadConfig(): Promise<any> {
   if (!['on-change', 'interval', 'off'].includes(policy.status.mode)) throw new Error('policy.status.mode must be on-change, interval or off')
   if (typeof policy.agentLanguage !== 'string' || !/^[A-Za-z][A-Za-z ()-]{1,30}$/.test(policy.agentLanguage)) throw new Error('policy.agentLanguage must be a language name')
   if (!['auto', 'docker', 'deno', 'off'].includes(policy.sandbox)) throw new Error('policy.sandbox must be auto, docker, deno or off')
+  if (!Number.isInteger(policy.checkAttempts) || policy.checkAttempts < 1 || policy.checkAttempts > 10) throw new Error('policy.checkAttempts must be an integer 1..10')
+  // projects.json check: { <workspace>: { test?, mutation? } }, shell commands skel-check runs in the worktree.
+  for (const [ws, c] of Object.entries(projects.check ?? {}) as [string, any][])
+    for (const k of Object.keys(c ?? {})) if (!['test', 'mutation'].includes(k) || typeof c[k] !== 'string' || /[\n\r]/.test(c[k]))
+      throw new Error(`projects.check.${ws}.${k}: only test and mutation, each a one-line command`)
   const agents = {} as Record<AgentRole, AgentConf>
   for (const role of Object.keys(DEFAULT_AGENTS) as AgentRole[]) {
     const a = { ...DEFAULT_AGENTS[role], ...agentsFile[role] }
@@ -497,6 +589,7 @@ export async function loadConfig(): Promise<any> {
     if (typeof a.enabled !== 'boolean') throw new Error(`agents.${role}.enabled must be true or false`)
     if (CODING_ROLES.includes(role as any) && !a.enabled) throw new Error(`agents.${role} cannot be disabled; it is part of the pipeline`)
     if (a.prompt !== undefined && typeof a.prompt !== 'string') throw new Error(`agents.${role}.prompt must be a string`)
+    if (role === 'skeleton' ? !['agent', 'human'].includes(a.mode as string) : a.mode !== undefined) throw new Error(`agents.${role}.mode: only agents.skeleton.mode, "agent" or "human"`)
     // The user's prompt file for the role joins the inline prompt.
     const extra = await readFile(join(home, 'prompts', `${role}.md`), 'utf8').catch(() => '')
     a.prompt = [a.prompt, extra.trim()].filter(Boolean).join('\n\n') || undefined
@@ -528,7 +621,9 @@ async function deliver(workspace: string, id: string, kind: string, content: str
   await ssh(workspace, ['tee', file], content.replaceAll('/home/coder', home))
   await ssh(workspace, ['rm', '-f', `${dir}/summary.md`])
   const marker = `${kind.toUpperCase()}-${Date.now()}`
-  const seen = () => ssh(workspace, ['sh', '-c', `grep -lq ${marker} ~/.claude/projects/*-agents-${id}/*.jsonl`]).then(() => true, () => false)
+  // Any transcript touched in the last minutes: Claude Code may file a worktree's session under the main
+  // repo's project folder rather than *-agents-<id>. The marker is unique, so any hit is this session.
+  const seen = () => ssh(workspace, ['sh', '-c', `find ~/.claude/projects -name '*.jsonl' -mmin -10 -exec grep -l ${marker} {} + | grep -q .`]).then(() => true, () => false)
   for (let attempt = 1; attempt <= 3; attempt++) {
     await ssh(workspace, ['dtach', '-p', `${dir}/sock`], message(file, marker))
     await sleep(1000)
@@ -548,6 +643,57 @@ async function skeletonCommit(workspace: string, id: string): Promise<string> {
     .catch(() => { throw new Error(`no skeleton agent ${id}-skeleton in ${workspace}; run skeleton() first`) })
   if (status.trim()) throw new Error(`${id}-skeleton has uncommitted changes: the skeleton must be committed first`)
   return (await ssh(workspace, ['git', '-C', wt, 'rev-parse', '--short', skeletonBranch(id)])).trim()
+}
+
+/** 'agent' or 'human': the task's own choice (state.skeletonMode, "I'll write the skeleton"), else agents.skeleton.mode. */
+async function skeletonMode(cfg: any, id: string): Promise<'agent' | 'human'> {
+  const own = (await readState(id)).skeletonMode
+  if (own !== undefined && !['agent', 'human'].includes(own)) throw new Error('state.skeletonMode must be "agent" or "human"')
+  return own ?? cfg.agents?.skeleton?.mode ?? 'agent'
+}
+
+type CheckFailure = { component: string; rule: string; detail: string; counterexample?: string }
+/** Rework notes for exactly the failing components, as skel-check found them: no judgement added. */
+export function checkNotes(stage: string, failures: CheckFailure[]): string | null {
+  if (!failures.length) return null
+  return `The mechanical check (skel-check ${stage}) failed. Fix ONLY these components and leave everything else as it is; then run skel-check ${stage} yourself until it passes.\n` +
+    failures.map((f, i) => `${i + 1}. ${f.component} — ${f.rule}: ${f.detail}${f.counterexample !== undefined ? `\n   counterexample: ${f.counterexample}` : ''}`).join('\n')
+}
+
+/**
+ * orch.check: skel-check in the agent's worktree (where the code is), over the same backend as every other
+ * call. record: count failed attempts per component in the task state (the read-only door passes false).
+ */
+async function runCheck({ workspace, id, stage }: any = {}, record: boolean) {
+  name('workspace', workspace)
+  name('id', id)
+  if (!['skeleton', 'code'].includes(stage)) throw new Error("stage must be 'skeleton' or 'code'")
+  const cfg = await loadConfig()
+  const agent = stage === 'skeleton' ? `${id}-skeleton` : id
+  const base = ((await read(workspace, `.agents/${agent}/base`)) ?? 'origin/main').trim()
+  if (!/^[A-Za-z0-9._/-]+$/.test(base)) throw new Error(`unexpected base branch: ${base}`)
+  const args = [stage, '--dir', `agents/${agent}`, '--base', base]
+  if (stage === 'skeleton') args.push('--summary', `.agents/${agent}/summary.md`)
+  else args.push('--skeleton', skeletonBranch(id), '--tests', testsBranch(id))
+  const commands = cfg.check?.[workspace] ?? {}
+  if (commands.test) args.push('--test', commands.test)
+  if (commands.mutation) args.push('--mutation', commands.mutation)
+  let pseudo: string | null = null
+  if (stage === 'skeleton' && (await skeletonMode(cfg, id)) === 'human') {
+    pseudo = await orch.pseudo({ id }) as string | null
+    if (!pseudo) throw new Error(`human mode: no description saved for ${id} (pseudo())`)
+    args.push('--pseudo', '-')
+  }
+  const out = await ssh(workspace, ['skel-check', ...args], pseudo ?? undefined)
+    .catch((e) => { throw new Error(/skel-check/.test(e.message) && /not found|ENOENT/.test(e.message) ? `skel-check is not installed in ${workspace}: \`skel workspace setup ${workspace}\` (Coder) or \`skel install\` (local)` : e.message) })
+  const r = JSON.parse(out)
+  const state = await readState(id)
+  const attempts: Record<string, number> = { ...(state.checks?.[stage]?.attempts ?? {}) }
+  if (record) for (const c of new Set<string>(r.failures.map((f: CheckFailure) => f.component))) attempts[c] = (attempts[c] ?? 0) + 1
+  const failing = new Set(r.failures.map((f: CheckFailure) => f.component))
+  const exhausted = Object.entries(attempts).filter(([c, n]) => failing.has(c) && n >= cfg.policy.checkAttempts).map(([c]) => c)
+  if (record) await writeState(id, { checks: { [stage]: { passed: r.passed, at: new Date().toISOString(), failures: r.failures.length, attempts } } })
+  return { ...r, attempts, exhausted, notes: checkNotes(stage, r.failures) }
 }
 
 /** The skeleton's commit, or null when this task has no skeleton agent (a small fix). */
@@ -668,7 +814,29 @@ If the repository has SKEL.md at its root, read it before you start and follow i
   // can switch back to that thread to change it later, and the coder builds on a branch it never rewrites.
   // User rule: Opus writes the skeleton; with a detailed skeleton Sonnet/Haiku implement it within a few
   // points of Opus at a fraction of the cost (Skeleton Coding, Fig. 5). run()/approve()/part() stay sonnet.
-  skeleton: async (input) => orch.run({ ...input, role: 'skeleton', id: `${name('id', input?.id)}-skeleton`, rule: skeletonRule }),
+  // Human mode: the user's description travels with the task and the agent only formalizes it.
+  async skeleton(input) {
+    const id = name('id', input?.id)
+    if (input.pseudo !== undefined) await orch.pseudo({ id, text: input.pseudo })
+    const cfg = await loadConfig().catch(() => ({ agents: DEFAULT_AGENTS, policy: DEFAULT_POLICY }))
+    const human = (await skeletonMode(cfg, id)) === 'human'
+    const pseudo = human ? await orch.pseudo({ id }) as string | null : null
+    if (human && !pseudo) throw new Error(`human mode: no description from the user yet; save it word for word with pseudo({ id: '${id}', text }) or pass pseudo`)
+    const { pseudo: _drop, ...rest } = input
+    return orch.run({ ...rest, role: 'skeleton', id: `${id}-skeleton`, rule: (i: string) => skeletonRule(i, pseudo, cfg.policy.agentLanguage) })
+  },
+
+  async pseudo({ id, text } = {}) {
+    const file = join(taskDir(id), 'skeleton.pseudo.md')
+    if (text === undefined) return readFile(file, 'utf8').catch(() => null)
+    if (typeof text !== 'string' || !text.trim()) throw new Error('text is empty')
+    if (text.length > 64 * 1024) throw new Error('the description is over 64 KB')
+    await mkdir(taskDir(id), { recursive: true })
+    await writeFile(file, text.trimEnd() + '\n')
+    return file
+  },
+
+  check: (input) => runCheck(input, true),
 
   async approve({ workspace, id, task, parts, repo, base, model }) {
     name('id', id)
@@ -926,6 +1094,12 @@ export const orchRead: typeof orch = {
     if (input.set !== undefined) throw new Error('the read-only door cannot change task state')
     return orch.state({ id: input.id })
   },
+  // The mechanical gate changes nothing in the worktree; here it does not count attempts either.
+  check: (input) => runCheck(input, false),
+  async pseudo(input = {}) {
+    if (input.text !== undefined) throw new Error('the read-only door cannot change the description')
+    return orch.pseudo({ id: input.id })
+  },
 }
 
 export const ORCH_READ_TYPES = `
@@ -948,5 +1122,9 @@ declare const orch: {
   threads(input?: { limit?: number }): Promise<{ id: string; name: string; created: string }[]>
   /** The task's state (phase, agents, rounds per gate, verdicts, pr, links); { id } when there is none. Read only. */
   state(input: { id: string }): Promise<Record<string, any>>
+  /** The mechanical gate (skel-check) on <id>-skeleton (stage skeleton) or <id> (stage code): what a script verified, so do not re-score it. Counts nothing here. */
+  check(input: { workspace: string; id: string; stage: 'skeleton' | 'code' }): Promise<{ passed: boolean; failures: { component: string; rule: string; detail: string; counterexample?: string }[]; skipped: string[]; checked: string[]; attempts: Record<string, number>; exhausted: string[]; notes: string | null }>
+  /** The user's own skeleton description (human mode), or null. */
+  pseudo(input: { id: string }): Promise<string | null>
 }
 `

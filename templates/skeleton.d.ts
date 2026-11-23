@@ -1,5 +1,7 @@
 // spec/src/<path>/<module>.d.ts — the stub of src/<path>/<module>.ts. Types, signatures, constants;
 // no bodies. Contracts terse: one fact per line, Ensures as WHEN/THEN. Complex functions first.
+// Beside it: <module>.contract.ts (the predicates, templates/skeleton.contract.ts); the source file with
+// one @skel region per function (templates/skeleton.impl.ts).
 
 /** Raised when <situation>. */
 export declare class ParseError extends Error {

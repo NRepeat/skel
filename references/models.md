@@ -19,3 +19,6 @@
 - `runtime: custom` plugs any CLI agent in with `cmd` containing `{prompt_file}`.
 - A strong model fixes the structure; a cheaper one fills it in. Most of the spend goes into the
   skeleton, not the typing.
+- Human mode (`agents.skeleton.mode: human`): the user designs, the skeleton agent only formalizes and
+  proposes. Sonnet is usually enough there (`skel config set agents.skeleton.model sonnet`); keep Opus
+  when the descriptions are mostly prose.

@@ -19,6 +19,19 @@ The orchestrator gives you:
 - ARTIFACT: the prompt text (gate prompt), or WORKSPACE + ID to read with orch (gates skeleton and code)
 - PARTS (skeleton gate, optional): the planned split into file-disjoint parts
 - ROUND: 1 (first look), then 2 and 3 (after each rework)
+- CHECK (gates skeleton and code): "orch.check passed" and what it checked
+
+## What a script already verified
+
+At the skeleton and code gates you run only after `orch.check` (skel-check) passed; `orch.check` with
+`stage` is in your read door if you want its output. It verified, and you do not score again: only
+spec/ and region files changed, stub bodies, every function has a contract entry with examples, every
+Ensures line has a predicate and every @throws a throws entry and a declared type, one prose line and
+line length, WHEN/THEN form, INVARIANTS.md format, every Ensures and error in the planned tests, tsc;
+at the code gate the regions filled and intact, nothing outside them but imports, spec/ frozen, the
+tester's files unchanged, the signatures, every predicate on the implementation, the project's tests.
+You judge what a script cannot: whether the predicates and examples say what the task and the Ensures
+lines mean, fit, simplicity, composability, observability, test quality and conventions.
 
 ## How to score
 
@@ -53,21 +66,20 @@ Rubric:
 
 ## Gate `skeleton`
 
-Read `orch.diff` and `orch.summary` of the skeleton agent, id `<ID>-skeleton`.
+Read `orch.diff` and `orch.summary` of the skeleton agent, id `<ID>-skeleton`. The structure checks
+passed already (see above).
 
 Checklist:
-- Only spec/ files changed, plus spec/INVARIANTS.md.
-- Every function has @param/@returns and @throws with named error types; the most complex ones have Ensures
-  (full coverage is not required: a trivial getter or mapper may have none).
-- Contracts terse; no prose padding: one-line purpose, fragments, one fact per line, Ensures as short
-  WHEN/THEN lines. Detailed prose contracts lower accuracy, most for small models.
-- Every planned test maps to an Ensures or @throws line.
+- The complex functions have Ensures (a trivial getter or mapper may have none).
+- No predicate is vacuous or weaker than its Ensures line (`() => true`, a condition no example reaches).
+- The examples reach every WHEN of every Ensures and every @throws condition, including the task's edge cases.
 - If PARTS are given, no file belongs to two parts, and every stub belongs to one part.
 
 Rubric:
 - **Fit**: solves ISSUE and nothing more.
 - **Simplicity**: no class where a function does, no layer for one call site, no speculative options.
-- **Contracts**: each Ensures is concrete and testable (WHEN/THEN with observable results).
+- **Contracts**: each predicate says what the task means; together they would reject a wrong implementation
+  of the acceptance criteria.
 - **Consistency**: names, types and error style match the existing code.
 - **Split**: the parts can be built in parallel without waiting on each other. Score 2 when there are no parts.
 - **Observability**: the interfaces expose the intermediate values, so each component can be tested on its
@@ -85,10 +97,9 @@ tester `<ID>-tests`.
 
 Two layers, in this order. You are the second; you help only while your false accepts stay far below the
 agent's failure rate, so the mechanical layer decides first.
-1. **Mechanical** (from the commands and results in the coder's `## Verification`): tests pass, tsc over the
-   spec/*.check.ts files passes, the mutation score of the tester's tests, and erosion (share of
-   cyclomatic-complexity mass in functions with CC > 10). A failed test or tsc fails the gate before anything
-   else; report mutation score and erosion as numbers.
+1. **Mechanical**: `orch.check` passed (see above). From the coder's `## Verification` read only what it does
+   not cover: the mutation score of the tester's tests and erosion (share of cyclomatic-complexity mass in
+   functions with CC > 10); report both as numbers.
 2. **Judgement**: the checklist and rubric below.
 
 Every rework note names the component that failed (file and function or stub), so the rework retries that
@@ -97,15 +108,10 @@ component only, not the whole change.
 Checklist:
 - `verified` is true, and the `## Verification` section has real commands or browser checks with their results.
 - The tester's red run exists: `<ID>-tests` summary `## Verification` shows N of N failed, each on an assertion,
-  against empty stubs (with a skeleton) or the base branch (small fix).
-- The tester's tests are unchanged: for every file in its `## Test files`, the hunk in the coder's diff is
-  identical to the one in the tester's diff, and the coder's Verification shows the
-  `--diff-filter=MDR agent/<ID>-tests` check printing nothing.
-- The tester's tests all pass: the coder's Verification runs those files with N of N passed.
-- The diff touches only files the task or the skeleton names, plus their tests.
-- With a skeleton: the spec/*.check.ts files exist, and each Ensures and @throws has a test.
-- With a skeleton: compare the coder's diff (`<ID>`) with the skeleton's (`<ID>-skeleton`). No file the
-  skeleton wrote in spec/ was changed or deleted. Only *.check.ts were added there.
+  against empty bodies (with a skeleton) or the base branch (small fix).
+- Small fix (no skeleton, so no orch.check): the tester's files are unchanged in the coder's diff, they pass,
+  and the diff touches only files the task names plus their tests.
+- Each Ensures and @throws has a test of the tester's.
 - No secrets, debug leftovers or commented-out code.
 - public.md has no paths, identifiers, commands or internal tool words.
 
@@ -122,7 +128,7 @@ Rubric:
 ```
 GATE: <gate>  ROUND: <n>
 VERDICT: PASS | REWORK
-MECHANICAL:   (gate code) tests <pass|fail>, tsc <pass|fail>, mutation <killed/total | no tool>, erosion <X%>
+MECHANICAL:   (gate code) orch.check <passed>, mutation <killed/total | no tool>, erosion <X%>
 SEAMS:        (gate skeleton) <seam> — <stubs involved>, or "none"
 CHECKLIST:
 - [yes|no] <item> — <evidence>
