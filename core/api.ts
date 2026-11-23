@@ -192,6 +192,15 @@ declare const skel: {
    */
   escape(input: { id: string; stage: 'prompt' | 'skeleton' | 'code'; by?: 'user' | 'reviewer'; notes?: string }): Promise<Record<string, unknown>>
   /**
+   * Lessons from the records, terse, most frequent first, at most limit (5) lines. scope 'task' (needs id): per
+   * rule and component ("F-params failed 2 times on src/order.ts:parseOrder (skeleton check)"); 'session':
+   * across this project's tasks since \`since\` (ISO; default local midnight today: pass the time your session
+   * started); 'project': across all of them ("A4 (I/O in domain/) is the most common failure: …"). role keeps
+   * one role's failures. skel puts them into every agent's task (the task's, or the project's top 3 for a new
+   * task) and every rework (the agent's own role). INTERNAL: never in a PR, tracker, summary or report.
+   */
+  lessons(input: { scope: 'task' | 'session' | 'project'; id?: string; role?: 'skeleton' | 'coder' | 'tester' | 'orchestrator'; since?: string; limit?: number }): Promise<string[]>
+  /**
    * The user's answer to an agent's open question; the live session continues with it. Then wait()
    * as usual. Never put a secret value in text: access is granted outside this API.
    */
@@ -1121,13 +1130,25 @@ async function escapeIfPassed(task: string, stage: string, by: string, notes: st
   const last = (await readRecords(task)).filter((r) => r.stage === stage && r.kind !== 'check').at(-1)
   if (last?.kind === 'gate' && last.passed) await skel.escape({ id: task, stage, by, notes })
 }
-/** The rework file an agent gets: the notes, then its own rule. */
+/** The rework file an agent gets: the notes, the rules it already broke in this task (its role's), then its own rule. */
 export async function reworkText(id: string, notes: string): Promise<string> {
   // A tester is never asked for the coder's checks: it keeps its own rule (test files only, red run).
   const rule = id.endsWith('-tests')
     ? '\nKeep to the "Tests from the contract" rule in your task: test files only, never the implementation, and a new red run in "## Verification".'
     : verifyRule(id)
-  return `# Rework requested\n\n${notes.trim()}\n${rule}\n`
+  const task = await taskOf(id)
+  const lessons = lessonsRule('You already broke these rules in this task', await skel.lessons({ scope: 'task', id: task, role: roleOf(id) }) as string[], task)
+  return `# Rework requested\n\n${notes.trim()}\n${lessons}${rule}\n`
+}
+/**
+ * The lessons a new agent starts with: what this task tripped on so far (the tester and the coder see the
+ * skeleton's), or, for a task with no records yet, the project's 3 most common failures.
+ */
+export async function startLessons(agent: string): Promise<string> {
+  const task = await taskOf(agent)
+  const own = await skel.lessons({ scope: 'task', id: task }) as string[]
+  return own.length ? lessonsRule('What this task tripped on so far', own, task)
+    : lessonsRule('Most common failures in this project', await skel.lessons({ scope: 'project', limit: 3 }) as string[], task)
 }
 
 /** The skeleton's commit, or null when this task has no skeleton agent (a small fix). */
@@ -1262,7 +1283,7 @@ export const skel: Record<string, (input?: any) => Promise<unknown>> = {
     const decor = `
 ## Project instructions
 If the repository has SKEL.md at its root, read it before you start and follow it; it is the team's rules for agents.${agent.prompt ? `\n\nFrom the user's skel config (role ${role}):\n${agent.prompt}` : ''}`
-    task = task.trimEnd() + '\n' + decor
+    task = task.trimEnd() + '\n' + decor + await startLessons(id)
     // The task text travels on stdin only, never on the remote command line.
     return ssh(workspace, ['env', ...env, 'agent-run', name('id', id)], await place(task.trimEnd() + '\n' + rule(id) + '\n' + askRule(id), workspace, id))
   },
@@ -1550,6 +1571,17 @@ print(json.dumps(out))`
     return { passed, round, state }
   },
 
+  // Internal: for agent task and rework texts, and the orchestrator; never for a PR, a tracker or the client.
+  async lessons({ scope = 'task', id, role, since, limit = 5 } = {}) {
+    if (!['task', 'session', 'project'].includes(scope)) throw new Error("scope must be 'task', 'session' or 'project'")
+    if (role !== undefined && !['skeleton', 'coder', 'tester', 'orchestrator'].includes(role)) throw new Error('role must be skeleton, coder, tester or orchestrator')
+    if (!Number.isInteger(limit) || limit < 1 || limit > 5) throw new Error('limit must be 1..5')
+    if (scope === 'task') name('id', id)
+    const from = scope === 'session' ? sessionStart(since) : null
+    const records = (await readRecords(scope === 'task' ? id : undefined)).filter((r) => !from || r.at >= from)
+    return lessonLines(records, { scope, role, limit })
+  },
+
   // ε: a problem found after the stage's gate said PASS. rework() and feedback() record it themselves.
   async escape({ id, stage, by = 'user', notes } = {}) {
     name('id', id)
@@ -1610,7 +1642,7 @@ print(json.dumps(out))`
 const GATED_STATE = ['approvals', 'checks', 'tests', 'verdicts']
 
 /** The read-only door (`skel code --read`, for reviewers): these methods and nothing else. */
-const READ = ['workspaces', 'projects', 'config', 'link', 'open', 'issue', 'findIssues', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads'] as const
+const READ = ['workspaces', 'projects', 'config', 'link', 'open', 'issue', 'findIssues', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads', 'lessons'] as const
 export const skelRead: typeof skel = {
   ...Object.fromEntries(READ.map((m) => [m, skel[m]])),
   // The issue without recording its agent id: the read door writes nothing.
@@ -1659,5 +1691,7 @@ declare const skel: {
   arch(input: { workspace: string; repo?: string }): Promise<Record<string, any>>
   /** The user's own skeleton description (human mode), or null. */
   pseudo(input: { id: string }): Promise<string | null>
+  /** Terse lessons from the task records (rules that failed, where, how often), at most 5. Internal: never copy them into summary.md, public.md, commits or a PR. */
+  lessons(input: { scope: 'task' | 'session' | 'project'; id?: string; role?: 'skeleton' | 'coder' | 'tester' | 'orchestrator'; since?: string; limit?: number }): Promise<string[]>
 }
 `

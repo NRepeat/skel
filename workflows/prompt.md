@@ -21,7 +21,8 @@ Fill `~/.claude/skel/templates/coder-prompt.md` from the issue, the mapping and 
   the existing functions to reuse that `task.md` step 1 found); the project decisions that apply;
 - no secrets; no open choice left to the coder.
 
-Do not add the verification, skeleton or tester rules: skel appends them to every run.
+Do not add the verification, skeleton or tester rules, or lessons: skel appends them to every run
+(the task's lessons, or for a new task the project's 3 most common failures).
 
 ```js
 const id = '<ID>'
@@ -45,4 +46,4 @@ return await skel.state({ id, set: { decisions: ['<the user\'s words that decide
 ```
 
 Exit: `approvals.prompt` set. A prompt the user rejects after the gate passed is an escape
-(`~/.claude/skel/references/gates.md`, Tracking ε).
+(`~/.claude/skel/references/gates.md`, Tracking ε): `skel.escape({ id, stage: 'prompt', by: 'user' })`.

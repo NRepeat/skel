@@ -52,3 +52,101 @@ test('records: gate rounds carry rule ids, role, model and the check verdict; a 
     await assert.rejects(() => skel.rework({ workspace: 'fx', id: 'A-1', notes: 'x', by: 'bot' }), /by must be/)
   } finally { delete process.env.SKEL_HOME }
 })
+
+// Two tasks: A-1's skeleton broke F-params twice on parseOrder and A4 once, its code gate named A4; B-2 hit A4 twice.
+const at = (h: number) => `2026-11-0${h < 24 ? 2 : 9}T${String(h % 24).padStart(2, '0')}:00:00.000Z`
+const RECORDS = [
+  { at: at(10), kind: 'check', task: 'A-1', stage: 'skeleton', role: 'skeleton', model: 'opus', project: 'Shop', passed: false,
+    failures: [{ component: 'src/order.ts:parseOrder', rule: 'F-params' }, { component: 'src/order.ts:parseOrder', rule: 'F-params' }] },
+  { at: at(11), kind: 'check', task: 'A-1', stage: 'skeleton', role: 'skeleton', model: 'opus', project: 'Shop', passed: false,
+    failures: [{ component: 'src/order.ts:parseOrder', rule: 'F-params' }, { component: 'src/domain/cart.ts:load', rule: 'A4' }] },
+  { at: at(12), kind: 'check', task: 'A-1', stage: 'skeleton', role: 'skeleton', model: 'opus', project: 'Shop', passed: true, failures: [] },
+  { at: at(13), kind: 'gate', task: 'A-1', stage: 'skeleton', round: 1, role: 'skeleton', model: 'opus', project: 'Shop', critic: 'GO', gate: 'PASS', passed: true, rules: [], checkPassed: true },
+  { at: at(14), kind: 'check', task: 'A-1', stage: 'code', role: 'coder', model: 'sonnet', project: 'Shop', passed: true, failures: [], ms: 1200 },
+  { at: at(15), kind: 'gate', task: 'A-1', stage: 'code', round: 1, role: 'coder', model: 'sonnet', project: 'Shop', critic: 'GO', gate: 'REWORK', passed: false, rules: ['A4'], checkPassed: true },
+  { at: at(16), kind: 'gate', task: 'A-1', stage: 'code', round: 2, role: 'coder', model: 'sonnet', project: 'Shop', critic: 'GO', gate: 'PASS', passed: true, rules: [], checkPassed: true },
+  { at: at(17), kind: 'escape', task: 'A-1', stage: 'code', by: 'reviewer', role: 'coder', project: 'Shop' },
+  { at: at(30), kind: 'check', task: 'B-2', stage: 'code', role: 'coder', model: 'haiku', project: 'Ops', passed: false, failures: [{ component: 'src/domain/pay.ts:charge', rule: 'A4' }], exhausted: ['src/domain/pay.ts:charge'], ms: 800 },
+  { at: at(31), kind: 'gate', task: 'B-2', stage: 'code', round: 1, role: 'coder', model: 'haiku', project: 'Ops', critic: 'GO', gate: 'PASS', passed: false, rules: ['A4'], checkPassed: false },
+  { at: at(32), kind: 'gate', task: 'B-2', stage: 'code', round: 3, role: 'coder', model: 'haiku', project: 'Ops', critic: 'REVISE', gate: 'PASS', passed: false, rules: [], checkPassed: false },
+] as any[]
+
+test('lessons: per rule and component in a task, per rule across tasks, by role, at most 5 lines; escapes and passes are no lessons', async () => {
+  const { lessonLines, ruleIds } = await import('./metrics.ts')
+  const a1 = RECORDS.filter((r) => r.task === 'A-1')
+  assert.deepEqual(lessonLines(a1, { scope: 'task' }), [
+    'F-params failed 2 times on src/order.ts:parseOrder (skeleton check)',
+    'A4 (I/O in domain/) failed 1 time (code gate)',
+    'A4 (I/O in domain/) failed 1 time on src/domain/cart.ts:load (skeleton check)',
+  ])
+  assert.deepEqual(lessonLines(a1, { scope: 'task', role: 'coder' }), ['A4 (I/O in domain/) failed 1 time (code gate)'])
+  assert.deepEqual(lessonLines(RECORDS, { scope: 'project' }), [
+    'A4 (I/O in domain/) is the most common failure: 4 times in 2 tasks, skeleton/coder; most on src/domain/pay.ts:charge',
+    'F-params: 2 times in 1 task, skeleton; most on src/order.ts:parseOrder',
+  ])
+  assert.equal(lessonLines(RECORDS, { scope: 'project', limit: 1 }).length, 1)
+  const many = Array.from({ length: 9 }, (_, i) => ({ ...RECORDS[0], failures: [{ component: `c${i}`, rule: 'F-flag' }] }))
+  assert.equal(lessonLines(many, { scope: 'task' }).length, 5)
+  assert.deepEqual(ruleIds('parse(): F-params; F-iface1 and A4, A9, F-x1 again F-params; FA4'), ['F-params', 'F-iface1', 'A4', 'F-x1'])
+})
+
+test('skel.lessons reads the records of the task, the session or the project; both doors', async () => {
+  const { d } = await project()
+  const { skelRead } = await import('./api.ts')
+  try {
+    for (const task of ['A-1', 'B-2']) {
+      mkdirSync(join(d, 'tasks', task), { recursive: true })
+      writeFileSync(join(d, 'tasks', task, 'gates.jsonl'), RECORDS.filter((r) => r.task === task).map((r) => JSON.stringify({ ...r, task: undefined })).join('\n') + '\n{not json\n')
+    }
+    // A line from before kind existed is a gate round.
+    writeFileSync(join(d, 'tasks', 'B-2', 'gates.jsonl'), JSON.stringify({ at: at(33), stage: 'code', round: 2, passed: false, rules: ['F-flag'], role: 'coder' }) + '\n', { flag: 'a' })
+    assert.equal((await skel.lessons({ scope: 'task', id: 'A-1' }) as string[])[0], 'F-params failed 2 times on src/order.ts:parseOrder (skeleton check)')
+    assert.deepEqual(await skelRead.lessons({ scope: 'task', id: 'B-2', role: 'coder' }), [
+      'F-flag failed 1 time (code gate)', 'A4 (I/O in domain/) failed 1 time (code gate)', 'A4 (I/O in domain/) failed 1 time on src/domain/pay.ts:charge (code check)'])
+    // session: since the given start; B-2's records are a week after A-1's.
+    assert.deepEqual(await skel.lessons({ scope: 'session', since: '2026-11-09T00:00:00Z' }), [
+      'A4 (I/O in domain/) is the most common failure: 2 times in 1 task, coder; most on src/domain/pay.ts:charge', 'F-flag: 1 time in 1 task, coder'])
+    assert.deepEqual(await skel.lessons({ scope: 'session' }), [], 'default: since local midnight today')
+    assert.match((await skel.lessons({ scope: 'project' }) as string[])[0], /^A4 .* 4 times in 2 tasks/)
+    for (const [input, message] of [[{ scope: 'week' }, /scope must be/], [{ scope: 'task' }, /invalid id/], [{ scope: 'project', role: 'pm' }, /role must be/],
+      [{ scope: 'project', limit: 6 }, /limit must be/], [{ scope: 'session', since: 'yesterday' }, /since must be/]] as const)
+      await assert.rejects(() => skel.lessons(input), message)
+  } finally { delete process.env.SKEL_HOME }
+})
+
+test('lessons are injected: a rework gets the rules its agent already broke, a new agent the task\'s, a new task the project\'s top 3', async () => {
+  const { d } = await project()
+  const { reworkText, startLessons } = await import('./api.ts')
+  const { chmodSync } = await import('node:fs')
+  const bin = join(process.env.HOME!, 'bin')
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(join(bin, 'agent-run'), '#!/bin/sh\ncat > "$HOME/agent-task.txt"\necho started\n')
+  chmodSync(join(bin, 'agent-run'), 0o755)
+  const PATH = process.env.PATH
+  process.env.PATH = `${bin}:${PATH}`
+  try {
+    await skel.state({ id: 'A-1', set: { phase: 'coding' } })
+    for (const task of ['A-1', 'B-2']) {
+      mkdirSync(join(d, 'tasks', task), { recursive: true })
+      writeFileSync(join(d, 'tasks', task, 'gates.jsonl'), RECORDS.filter((r) => r.task === task).map((r) => JSON.stringify(r)).join('\n') + '\n')
+    }
+    const sk = await reworkText('A-1-skeleton', 'split parseOrder')
+    assert.match(sk, /^# Rework requested\n\nsplit parseOrder\n\n## You already broke these rules in this task\n/)
+    assert.match(sk, /- F-params failed 2 times on src\/order\.ts:parseOrder \(skeleton check\)/)
+    assert.doesNotMatch(sk, /code gate/, 'only the skeleton\'s own failures')
+    assert.match(sk, /never copy these lines into summary\.md, public\.md, commit messages or the PR/)
+    assert.match(sk, /skel\.lessons\(\{ scope: "task", id: "A-1" \}\)' \| skel code --read/)
+    assert.match(await reworkText('A-1', 'x'), /You already broke[\s\S]*- A4 \(I\/O in domain\/\) failed 1 time \(code gate\)[\s\S]*## Verification \(mandatory/)
+    assert.doesNotMatch(await reworkText('A-1-tests', 'x'), /You already broke/, 'the tester broke nothing yet')
+    // A new agent of the task sees everything the task tripped on, the skeleton's too.
+    assert.match(await startLessons('A-1-tests'), /What this task tripped on so far[\s\S]*F-params failed 2 times/)
+    assert.match(await startLessons('N-1-skeleton'), /^\n## Most common failures in this project\n[\s\S]*- A4 \(I\/O in domain\/\) is the most common failure/)
+    // Wired into run(): whatever starts the agent (skeleton, approve, part, tests) goes through it.
+    assert.equal(await skel.run({ workspace: 'fx', id: 'A-1-tests', task: 'write the tests', role: 'tester' }), 'started')
+    const sent = readFileSync(join(process.env.HOME!, 'agent-task.txt'), 'utf8')
+    assert.match(sent, /^write the tests\n[\s\S]*## What this task tripped on so far\n[\s\S]*F-params failed 2 times[\s\S]*## Questions and access/)
+    rmTasks(d)
+    assert.equal(await startLessons('A-1'), '', 'no records anywhere: nothing added')
+  } finally { process.env.PATH = PATH; delete process.env.SKEL_HOME }
+})
+const rmTasks = (d: string) => { for (const t of ['A-1', 'B-2']) writeFileSync(join(d, 'tasks', t, 'gates.jsonl'), '') }
