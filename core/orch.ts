@@ -39,7 +39,8 @@ declare const orch: {
   /** Same as config(); kept for older prompts. */
   projects(): Promise<Record<string, unknown>>
   /** Read an issue through the configured tracker adapter (linear | github: owner/repo#123 | none). */
-  issue(input: { id: string }): Promise<{ id: string; title: string; description: string; project: string | null; labels: string[]; state: string; url: string }>
+  // agentId: the id to run its agents and keep its state under (owner/repo#123 -> repo-123; ARG-12 stays).
+  issue(input: { id: string }): Promise<{ id: string; agentId: string; title: string; description: string; project: string | null; labels: string[]; state: string; url: string }>
   /**
    * Move an issue to the tracker state mapped to a pipeline step in tracker.json:
    * start | prompt | skeleton | coding | question | review | dropped. There is no way to comment.
@@ -107,12 +108,21 @@ declare const orch: {
    * top of agent/<id>-skeleton. Pass the approved prompt again as task. The skeleton branch is the fixed
    * reference: the coder never changes spec/ and asks through question.md when the skeleton is wrong.
    * parts: when part() agents already implemented pieces, the coder merges agent/<id>-<part> in this
-   * order and verifies the whole. Then wait() and judge like any run.
+   * order and verifies the whole. Then wait() and judge like any run. Refused without approval('skeleton').
    */
   approve(input: { workspace: string; id: string; task: string; parts?: string[]; repo?: string; base?: string; model?: 'sonnet' | 'opus' | 'haiku' }): Promise<string>
   /**
-   * The user changed the skeleton after approval (in the skeleton's thread, committed there). Tells
-   * the coder <id> to merge agent/<id>-skeleton and align the code to the new spec/. Then wait().
+   * Record the user's yes: THE hard gate, checked in code. Call it only after the user said yes in the
+   * conversation (or in autonomous mode). 'skeleton' pins the skeleton's current commit (check('skeleton')
+   * must have passed on it); approve(), part(), tests() and skeletonUpdated() refuse without it, or once the
+   * skeleton moved, and check() compares against that commit. 'ship': ship() and mergePr() refuse without
+   * it. 'drop': clean({ force }) refuses without it.
+   */
+  approval(input: { workspace?: string; id: string; stage: 'skeleton' | 'ship' | 'drop' }): Promise<Record<string, unknown>>
+  /**
+   * The user changed the skeleton after approval (in the skeleton's thread, committed there): check() it,
+   * show it, approval({ stage: 'skeleton' }) on their yes, then this tells the coder <id> to merge that
+   * commit and align the code to the new spec/. Then wait().
    */
   skeletonUpdated(input: { workspace: string; id: string }): Promise<string>
   /**
@@ -146,7 +156,8 @@ declare const orch: {
   summary(input: { workspace: string; id: string }): Promise<{ status: string; summary: string | null; verified: boolean }>
   /**
    * Block until the agent has finished (summary.md written or Claude exited), or until its review
-   * is done (for: 'review'). Polls every 20 s; timeoutMin defaults to 30, at most 55.
+   * is done (for: 'review'). Polls every 20 s; timeoutMin defaults to 9, at most 9 (a Bash call ends at 10):
+   * on done: false, call it again.
    */
   wait(input: { workspace: string; id: string; for?: 'agent' | 'review'; timeoutMin?: number }): Promise<{ done: boolean; status: string; question?: string }>
   /**
@@ -160,7 +171,8 @@ declare const orch: {
    * The task's state file, <SKEL_HOME>/tasks/<id>/state.json: phase, workspace, repo, base, agents,
    * pr, links, rounds per gate, timestamps — whatever the workflows put there. Without set: read it
    * ({ id } when there is none yet). With set: merge it in (objects merge key by key, null deletes a
-   * key, anything else replaces) and return the merged state.
+   * key, anything else replaces) and return the merged state. approvals, checks, tests and verdicts are
+   * written only by approval(), check(), testsReady() and recordGate(): set refuses them.
    */
   state(input: { id: string; set?: Record<string, unknown> }): Promise<Record<string, any>>
   /**
@@ -191,9 +203,13 @@ declare const orch: {
   clientNote(input: { workspace: string; id: string }): Promise<string | null>
   /** Recent Delta threads on the user's Mac, newest first (agent sessions sync there). */
   threads(input?: { limit?: number }): Promise<{ id: string; name: string; created: string }[]>
-  /** Push the agent's branch and open a PR. Only after the user said yes in the conversation. Refuses unless summary() is verified. */
+  /**
+   * Push the agent's branch and open (or update) the PR. Refuses without approval('ship'), without a verified
+   * summary(), with a skeleton unless check('code') passed on the current commit, and unless the code gate
+   * passed (recordGate 'code'; skipped only when critic and gate are both disabled).
+   */
   ship(input: { workspace: string; id: string }): Promise<string>
-  /** Archive and remove the agent. Refuses while it has unshipped commits, unless force (the user dropped the task; the archive stays). */
+  /** Archive and remove the agent. Refuses while it has unshipped commits, unless force, which needs approval('drop') on the task (the archive stays). */
   clean(input: { workspace: string; id: string; force?: boolean }): Promise<string>
 }
 `
@@ -271,6 +287,7 @@ async function paths(workspace: string, id: string) {
   layout.set(key, p) // new runs never create the old layout, so either answer stays true
   return p
 }
+const reviewDir = (p: { state: string }) => p.state.replace(/^\.agents\//, '.agents-review/')
 /** Agent-facing text names its files on Coder; here they get this backend's home and the workspace's folder. */
 async function place(text: string, workspace: string, id: string) {
   const home = await agentHome(workspace)
@@ -780,6 +797,10 @@ export async function loadConfig({ asTrusted = false } = {}): Promise<any> {
   const architecture = archFile === null ? null : validateArchitecture(archFile)
   return { ...Object.fromEntries(Object.entries(projects).filter(([, v]) => v !== undefined)), agents, tracker, policy, architecture, trust }
 }
+/** The config, or the defaults when this project has none yet (no projects.json); a broken config is an error. */
+async function configOrDefaults(): Promise<any> {
+  return loadConfig().catch((e) => { if (/^no projects\.json in /.test(e.message)) return { policy: DEFAULT_POLICY, agents: DEFAULT_AGENTS }; throw e })
+}
 /** Never handed to an agent, whatever agents.<role>.env says: the tracker key and the Coder credentials. */
 const FORBIDDEN_ENV = /^(SKEL_LINEAR_API_KEY|CODER_.*)$/
 
@@ -903,6 +924,23 @@ async function skeletonCommit(workspace: string, id: string): Promise<string> {
   return (await ssh(workspace, ['git', '-C', wt, 'rev-parse', skeletonBranch(id)])).trim()
 }
 const short = (sha: string) => sha.slice(0, 12)
+/**
+ * The skeleton commit the user approved (approval({ stage: 'skeleton' })), checked against the branch: no
+ * approval, or a skeleton that moved since, is refused in code, whatever the caller believes.
+ */
+async function approvedSkeleton(workspace: string, id: string): Promise<string> {
+  const a = (await readState(id)).approvals?.skeleton
+  if (!a?.sha) throw new Error(`${id}: the skeleton has no recorded approval; ask the user, then approval({ workspace, id, stage: 'skeleton' })`)
+  const now = await skeletonCommit(workspace, id)
+  if (now !== a.sha) throw new Error(`${id}: the skeleton moved after the user's yes (approved ${short(a.sha)}, now ${short(now)}); check it, show the user, and record approval again`)
+  return a.sha
+}
+/** The task whose state governs an agent id: <id>-skeleton / -tests / -<part> belong to <id>. */
+async function taskOf(agent: string): Promise<string> {
+  const m = agent.match(/^(.+)-[a-z0-9]+$/)
+  if (m && !existsSync(join(taskDir(agent), 'state.json')) && existsSync(join(taskDir(m[1]), 'state.json'))) return m[1]
+  return agent
+}
 
 /** 'agent' or 'human': the task's own choice (state.skeletonMode, "I'll write the skeleton"), else agents.skeleton.mode. */
 async function skeletonMode(cfg: any, id: string): Promise<'agent' | 'human'> {
@@ -1097,11 +1135,17 @@ export const orch: Record<string, (input?: any) => Promise<unknown>> = {
     if (typeof rule !== 'function') rule = verifyRule
     if (typeof task !== 'string' || !task.trim()) throw new Error('task is empty')
     if (!['coder', 'skeleton', 'tester'].includes(role)) throw new Error('role must be coder, skeleton or tester')
-    const { policy, agents } = await loadConfig().catch(() => ({ policy: DEFAULT_POLICY, agents: DEFAULT_AGENTS }))
+    const cfg = await configOrDefaults()
+    const { policy, agents } = cfg
     const agent = { ...DEFAULT_AGENTS[role as AgentRole], ...agents[role] }
     const env = [] as string[]
-    const home = await agentHome(name('workspace', workspace))
+    name('workspace', workspace)
     const localPath = await localRepo(workspace)
+    name('id', id)
+    // What a local agent's process may see besides the base allow-list, and which ignored files it gets copied.
+    if (agent.env?.length) env.push(`AGENT_ENV_ALLOW=${agent.env.join(' ')}`)
+    const envFiles = cfg.env_files?.[workspace] ?? []
+    if (envFiles.length) env.push(`AGENT_ENV_FILES=${envFiles.join(' ')}`)
     // Local: the repo is the configured path. Coder: a folder in the workspace's home, if given.
     if (localPath) env.push(`AGENT_REPO_DIR=${localPath}`)
     else if (repo !== undefined) env.push(`AGENT_REPO_DIR=/home/coder/${name('repo', repo)}`)
@@ -1119,13 +1163,15 @@ export const orch: Record<string, (input?: any) => Promise<unknown>> = {
     if (!policy.codegraph) env.push('AGENT_CODEGRAPH=0')
     else if (localPath && existsSync(CODEGRAPH_MCP)) env.push(`AGENT_MCP_CONFIG=${CODEGRAPH_MCP}`)
     if (agent.runtime === 'custom') env.push(`AGENT_CMD=${agent.cmd}`)
+    // Agent folders by workspace (an agent from before that layout keeps its place); the limit counts this workspace only.
+    env.push(`AGENT_NS=${(await paths(workspace, id)).state === `.agents/${id}` ? '' : workspace}`, `AGENT_MAX=${policy.maxAgents}`)
     // Decorators: the user's instructions for this role, and the repo's own SKEL.md.
     const decor = `
 ## Project instructions
 If the repository has SKEL.md at its root, read it before you start and follow it; it is the team's rules for agents.${agent.prompt ? `\n\nFrom the user's skel config (role ${role}):\n${agent.prompt}` : ''}`
     task = task.trimEnd() + '\n' + decor
     // The task text travels on stdin only, never on the remote command line.
-    return ssh(workspace, ['env', ...env, 'agent-run', name('id', id)], (task.trimEnd() + '\n' + rule(id) + '\n' + askRule(id)).replaceAll('/home/coder', home))
+    return ssh(workspace, ['env', ...env, 'agent-run', name('id', id)], await place(task.trimEnd() + '\n' + rule(id) + '\n' + askRule(id), workspace, id))
   },
 
   // The skeleton gets its own agent, branch and Delta thread (<id>-skeleton): the user reviews it alone,
@@ -1136,7 +1182,7 @@ If the repository has SKEL.md at its root, read it before you start and follow i
   async skeleton(input) {
     const id = name('id', input?.id)
     if (input.pseudo !== undefined) await orch.pseudo({ id, text: input.pseudo })
-    const cfg = await loadConfig().catch(() => ({ agents: DEFAULT_AGENTS, policy: DEFAULT_POLICY }))
+    const cfg = await configOrDefaults()
     const human = (await skeletonMode(cfg, id)) === 'human'
     const pseudo = human ? await orch.pseudo({ id }) as string | null : null
     if (human && !pseudo) throw new Error(`human mode: no description from the user yet; save it word for word with pseudo({ id: '${id}', text }) or pass pseudo`)
@@ -1158,18 +1204,35 @@ If the repository has SKEL.md at its root, read it before you start and follow i
   check: (input) => runCheck(input, true),
   arch: (input) => runArch(input, true),
 
+  /**
+   * The user's yes, recorded: the hard gate the code checks (the workflows call it only after the user
+   * said yes, or in autonomous mode). skeleton: pins the skeleton's current commit; approve/part/tests/
+   * skeletonUpdated refuse without it, or when the skeleton moved since. ship: ship() and mergePr()
+   * refuse without it. drop: clean({ force }) refuses without it.
+   */
+  async approval({ workspace, id, stage } = {}) {
+    name('id', id)
+    if (!['skeleton', 'ship', 'drop'].includes(stage)) throw new Error("stage must be 'skeleton', 'ship' or 'drop'")
+    const at = new Date().toISOString()
+    if (stage !== 'skeleton') return (await writeState(id, { approvals: { [stage]: { at } } })).approvals
+    const sha = await skeletonCommit(name('workspace', workspace), id)
+    const s = await readState(id)
+    if (!(s.checks?.skeleton?.passed && s.checks.skeleton.sha === sha)) throw new Error(`${id}: orch.check stage 'skeleton' has not passed on the skeleton's current commit ${short(sha)}; check first, then ask the user`)
+    return (await writeState(id, { approvals: { skeleton: { at, sha } } })).approvals
+  },
+
   async approve({ workspace, id, task, parts, repo, base, model }) {
     name('id', id)
     if (typeof task !== 'string' || !task.trim()) throw new Error('task is empty: pass the approved prompt again')
     if (parts !== undefined && (!Array.isArray(parts) || !parts.length)) throw new Error('parts must be a non-empty list')
     const branches = (parts ?? []).map((p: unknown) => `agent/${name('id', `${id}-${p}`)}`)
     const skeleton = skeletonBranch(id)
-    const commit = await skeletonCommit(workspace, id)
+    const commit = await approvedSkeleton(workspace, id)
     const text = `${task.trimEnd()}
 
 ## The approved skeleton
-The user approved the skeleton on the local branch ${skeleton} (commit ${commit}), written by another agent.
-Before anything else run \`git reset --hard ${skeleton}\` in your worktree: your branch is new, and this puts
+The user approved the skeleton on the local branch ${skeleton} at commit ${commit}, written by another agent.
+Before anything else run \`git reset --hard ${commit}\` in your worktree: your branch is new, and this puts
 the skeleton under it.${branches.length ? `
 
 ## Parts already implemented by other agents
@@ -1179,16 +1242,16 @@ run the full test suite and the type checker, and verify the whole change.` : ''
     return orch.run({ workspace, id, task: text, repo, base, model, rule: (i: string) => implementRule(i, skeleton) })
   },
 
+  // The user changed the skeleton after approval: check it, approval({ stage: 'skeleton' }) on their yes, then this.
   async skeletonUpdated({ workspace, id }) {
     name('id', id)
-    const skeleton = skeletonBranch(id)
-    const commit = await skeletonCommit(workspace, id)
-    return deliver(workspace, id, 'skeleton-update', `# The skeleton changed\n\nThe user changed the skeleton: ${skeleton} is now at ${commit}.
-1. Commit your work in progress, then run \`git merge ${skeleton}\`. Resolve conflicts in favour of spec/.
+    const commit = await approvedSkeleton(workspace, id)
+    return deliver(workspace, id, 'skeleton-update', `# The skeleton changed\n\nThe user changed the skeleton and approved it again at commit ${commit}.
+1. Commit your work in progress, then run \`git merge ${commit}\`. Resolve conflicts in favour of spec/.
 2. Bring the code in line with the new spec/: signatures, @throws, Ensures, INVARIANTS, and their tests.
-3. \`git diff --name-only --diff-filter=MDR ${skeleton} -- spec/\` must print nothing again.
+3. \`git diff --name-only --diff-filter=MDR ${commit} -- spec/\` must print nothing again.
 ${verifyRule(id)}\n`,
-      (file, marker) => `The user changed the skeleton [${marker}]. Read ${file}, merge ${skeleton}, align the code to the new spec/, verify, commit locally (do not push), and rewrite summary.md (with ## Verification).`)
+      (file, marker) => `The user changed the skeleton [${marker}]. Read ${file}, merge ${commit}, align the code to the new spec/, verify, commit locally (do not push), and rewrite summary.md (with ## Verification).`)
   },
 
   async part({ workspace, id, part, files, notes, repo, base, model }) {
@@ -1198,52 +1261,54 @@ ${verifyRule(id)}\n`,
       throw new Error('files must be a non-empty list of repo-relative paths')
     if (notes !== undefined && typeof notes !== 'string') throw new Error('notes must be a string')
     const sub = `${id}-${part}`
+    const commit = await approvedSkeleton(workspace, id)
     const task = `# Part ${part} of ${id}
-The skeleton for ${id} is approved and lives on the local branch ${skeletonBranch(id)}; other agents implement the other parts in parallel.
-Before anything else run \`git reset --hard ${skeletonBranch(id)}\` in your worktree: your branch is new, and this puts the approved skeleton under it.
+The skeleton for ${id} is approved at commit ${commit} (branch ${skeletonBranch(id)}); other agents implement the other parts in parallel.
+Before anything else run \`git reset --hard ${commit}\` in your worktree: your branch is new, and this puts the approved skeleton under it.
 Implement ONLY these files, to their stubs in spec/:
 ${files.map((f) => `- ${f}`).join('\n')}
 plus their tests. Do not edit any other file, and do not change spec/ (the other parts build on it): if the
 skeleton is wrong or the part cannot be done within these files, stop and explain it in summary.md.
 ${notes?.trim() ? `\nNotes from the orchestrator:\n${notes.trim()}\n` : ''}`
-    await skeletonCommit(workspace, id)
     return orch.run({ workspace, id: sub, task, repo, base, model, rule: (i: string) => implementRule(i, skeletonBranch(id)) })
   },
 
   async tests({ workspace, id, task, repo, base, model }) {
     name('id', id)
     if (typeof task !== 'string' || !task.trim()) throw new Error('task is empty')
-    const commit = await skeletonIfAny(workspace, id)
+    const commit = (await skeletonIfAny(workspace, id)) && await approvedSkeleton(workspace, id)
     const skeleton = commit && skeletonBranch(id)
     const text = skeleton ? `${task.trimEnd()}
 
 ## The approved skeleton
-The skeleton is approved on the local branch ${skeleton} (commit ${commit}). Before anything else run
-\`git reset --hard ${skeleton}\` in your worktree: your branch is new, and this puts the skeleton under it.` : task
+The skeleton is approved at commit ${commit} (branch ${skeleton}). Before anything else run
+\`git reset --hard ${commit}\` in your worktree: your branch is new, and this puts the skeleton under it.` : task
     return orch.run({ workspace, id: `${id}-tests`, task: text, repo, base, model, role: 'tester', rule: () => testsRule(id, skeleton) })
   },
 
   async testsReady({ workspace, id }) {
     name('id', id)
-    const wt = `agents/${id}-tests`
-    const git = (...args: string[]) => ssh(workspace, ['git', '-C', wt, ...args])
+    const p = await paths(workspace, `${id}-tests`)
+    const git = (...args: string[]) => ssh(workspace, ['git', '-C', p.wt, ...args])
     const status = await git('status', '--porcelain')
       .catch(() => { throw new Error(`no tests agent ${id}-tests in ${workspace}; run tests() first`) })
     if (status.trim()) throw new Error(`${id}-tests has uncommitted changes: the tests must be committed first`)
-    const skeleton = await skeletonIfAny(workspace, id)
-    const from = skeleton ? skeletonBranch(id) : ((await read(workspace, `.agents/${id}-tests/base`)) ?? 'origin/main').trim()
+    const skeleton = (await skeletonIfAny(workspace, id)) && await approvedSkeleton(workspace, id)
+    const from = skeleton ?? ((await read(workspace, `${p.state}/base`)) ?? 'origin/main').trim()
     if (!/^[A-Za-z0-9._/-]+$/.test(from)) throw new Error(`unexpected base branch: ${from}`)
     const branch = testsBranch(id)
     const files = (await git('diff', '--name-only', `${from}...${branch}`)).split('\n').filter(Boolean)
     if (!files.length) throw new Error(`${branch} adds no files on top of ${from}`)
-    const commit = (await git('rev-parse', '--short', branch)).trim()
-    const check = `git diff --name-only --diff-filter=MDR ${branch} -- ${files.join(' ')}`
+    // These are the tests the coder gets: pinned by sha, so a later commit on the branch is reported by check().
+    const commit = (await git('rev-parse', branch)).trim()
+    await writeState(id, { tests: { sha: commit, files, at: new Date().toISOString() } })
+    const check = `git diff --name-only --diff-filter=MDR ${commit} -- ${files.join(' ')}`
     const sent = await deliver(workspace, id, 'tests', `# Tests from the contract are ready
 
 An independent agent wrote tests for this task from the contract, without seeing your code: ${branch} (commit ${commit}).
 Files:
 ${files.map((f) => `- ${f}`).join('\n')}
-1. Commit your work in progress, then run \`git merge --no-ff ${branch}\`.
+1. Commit your work in progress, then run \`git merge --no-ff ${commit}\`.
 2. Make every one of these tests pass by fixing the code. Never change, skip or delete these files:
    \`${check}\` must print nothing before every commit.
 3. If you believe one of these tests is wrong, do not work around it: write question.md (kind: question)
@@ -1254,22 +1319,23 @@ ${files.map((f) => `- ${f}`).join('\n')}
    with only these test files, mutating only the source files your change touched, and put the score
    (killed / total mutants) in "## Verification". If the repo has no mutation tool, do not add one; say so there.
 ${verifyRule(id)}\n`,
-      (file, marker) => `Independent tests for this task are ready [${marker}]. Read ${file}, merge ${branch}, make its tests pass without changing them, verify, commit locally (do not push), and rewrite summary.md (with ## Verification).`)
-    return `${sent}\nfiles: ${files.join(', ')}; commit ${commit}`
+      (file, marker) => `Independent tests for this task are ready [${marker}]. Read ${file}, merge ${short(commit)}, make its tests pass without changing them, verify, commit locally (do not push), and rewrite summary.md (with ## Verification).`)
+    return `${sent}\nfiles: ${files.join(', ')}; commit ${short(commit)}`
   },
 
-
   async summary({ workspace, id }) {
-    const dir = `.agents/${name('id', id)}`
+    const { state: dir } = await paths(workspace, id)
     const status = await ssh(workspace, ['cat', `${dir}/status`])
     const summary = await read(workspace, `${dir}/summary.md`)
     return { status, summary, verified: isVerified(summary) }
   },
 
-  async wait({ workspace, id, for: what = 'agent', timeoutMin = 30 }) {
+  // At most 9 minutes per call: a Bash call ends at 10, so the caller waits again rather than being cut off.
+  async wait({ workspace, id, for: what = 'agent', timeoutMin = 9 }) {
     if (!['agent', 'review'].includes(what)) throw new Error("for must be 'agent' or 'review'")
-    if (typeof timeoutMin !== 'number' || timeoutMin <= 0 || timeoutMin > 55) throw new Error('timeoutMin must be in (0, 55]')
-    const dir = what === 'agent' ? `.agents/${name('id', id)}` : `.agents-review/${name('id', id)}`
+    if (typeof timeoutMin !== 'number' || timeoutMin <= 0 || timeoutMin > 9) throw new Error('timeoutMin must be in (0, 9]')
+    const p = await paths(workspace, id)
+    const dir = what === 'agent' ? p.state : reviewDir(p)
     const deadline = Date.now() + timeoutMin * 60_000
     while (true) {
       const status = (await read(workspace, `${dir}/status`)) ?? 'missing'
@@ -1284,8 +1350,8 @@ ${verifyRule(id)}\n`,
   },
 
   async diff({ workspace, id }) {
-    const wt = `agents/${name('id', id)}`
-    const base = ((await read(workspace, `.agents/${id}/base`)) ?? 'origin/main').trim()
+    const { wt, state } = await paths(workspace, id)
+    const base = ((await read(workspace, `${state}/base`)) ?? 'origin/main').trim()
     if (!/^[A-Za-z0-9._/-]+$/.test(base)) throw new Error(`unexpected base branch: ${base}`)
     const git = (...args: string[]) => ssh(workspace, ['git', '-C', wt, ...args])
     const [log, stat, patch] = await Promise.all([
@@ -1298,15 +1364,16 @@ ${verifyRule(id)}\n`,
 
   async review({ workspace, id, pr }) {
     if (!Number.isInteger(pr) || pr <= 0) throw new Error('pr must be a positive integer')
-    const { agents } = await loadConfig().catch(() => ({ agents: DEFAULT_AGENTS }))
+    const { agents } = await configOrDefaults()
     if (agents.reviewer && agents.reviewer.enabled === false) throw new Error('the reviewer is disabled in agents.json (agents.reviewer.enabled)')
     const model = agents.reviewer?.model ?? DEFAULT_AGENTS.reviewer.model
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,60}$/.test(model)) throw new Error('invalid reviewer model')
-    return ssh(workspace, ['env', `REVIEW_MODEL=${model}`, 'agent-review', name('id', id), String(pr)])
+    const p = await paths(workspace, id)
+    return ssh(workspace, ['env', `REVIEW_MODEL=${model}`, `AGENT_NS=${p.state === `.agents/${id}` ? '' : workspace}`, 'agent-review', name('id', id), String(pr)])
   },
 
   async reviewResult({ workspace, id }) {
-    const dir = `.agents-review/${name('id', id)}`
+    const dir = reviewDir(await paths(workspace, id))
     const [status, verdict, round, review] = await Promise.all(
       ['status', 'verdict', 'round', 'review.md'].map((f) => read(workspace, `${dir}/${f}`)))
     return { status, verdict, round: round === null ? null : Number(round), review }
@@ -1314,7 +1381,7 @@ ${verifyRule(id)}\n`,
 
   // Through rework() rather than agent-feedback, so the reviewer round carries the verification rule too.
   async feedback({ workspace, id }) {
-    const review = await read(workspace, `.agents-review/${name('id', id)}/review.md`)
+    const review = await read(workspace, `${reviewDir(await paths(workspace, id))}/review.md`)
     if (!review) throw new Error(`no review for ${id} yet; review() and wait({ for: 'review' }) first`)
     return orch.rework({ workspace, id, notes: `The PR reviewer requested changes. For every required item: reproduce it, fix it, add a test where it applies. Respond to optional items too.\n\n${review}` })
   },
@@ -1330,8 +1397,7 @@ ${verifyRule(id)}\n`,
       (file, marker) => `The user sent this work back for rework [${marker}]. Read ${file} and address every item, then follow its Verification section, commit locally (do not push), and rewrite summary.md (with ## Verification) and public.md.`)
   },
 
-  clientNote: ({ workspace, id }) => read(workspace, `.agents/${name('id', id)}/public.md`),
-
+  clientNote: async ({ workspace, id }) => read(workspace, `${(await paths(workspace, id)).state}/public.md`),
 
   // Scoped to this project: a session in project A must not relay project B's questions.
   async inbox() {
@@ -1362,6 +1428,8 @@ print(json.dumps(out))`
     name('id', id)
     if (set === undefined) return readState(id)
     if (!isPlain(set)) throw new Error('set must be an object')
+    // What the hard gates read is written only by the calls that earn it: approval(), check(), testsReady(), recordGate().
+    for (const k of GATED_STATE) if (k in set) throw new Error(`state.${k} is written by its own call (approval, check, testsReady, recordGate), never by set`)
     return writeState(id, set)
   },
 
@@ -1383,8 +1451,8 @@ print(json.dumps(out))`
   },
 
   async answer({ workspace, id, text }) {
-    const dir = `.agents/${name('id', id)}`
     if (typeof text !== 'string' || !text.trim()) throw new Error('answer is empty')
+    const { state: dir } = await paths(workspace, id)
     if ((await read(workspace, `${dir}/question.md`)) === null) throw new Error(`${id} has no open question`)
     // Move the question aside first, so a new question the agent writes after reading the answer survives.
     await ssh(workspace, ['mv', `${dir}/question.md`, `${dir}/question.answered.md`])
@@ -1402,22 +1470,44 @@ print(json.dumps(out))`
     const { stdout } = await run(DELTA, ['thread', 'list', '--json'], { maxBuffer: 32 * 1024 * 1024 })
     return JSON.parse(stdout).slice(0, limit).map((t: any) => ({ id: t.id, name: t.name, created: t.created_at_utc }))
   },
+  // The gates, in code: the user's yes (approval 'ship'); with a skeleton, check('code') passed on this very
+  // commit; the code gate passed (unless both LLM judges are disabled); and verification evidence.
   async ship({ workspace, id }) {
-    const summary = await read(workspace, `.agents/${name('id', id)}/summary.md`)
+    const p = await paths(workspace, id)
+    const summary = await read(workspace, `${p.state}/summary.md`)
     if (!isVerified(summary))
       throw new Error(`${id} is not verified: summary.md has no "## Verification" with evidence — rework() it first`)
-    return ssh(workspace, ['agent-ship', id])
+    const [s, cfg] = [await readState(id), await configOrDefaults()]
+    if (!s.approvals?.ship) throw new Error(`${id}: no approval('ship') recorded; ship only after the user's yes`)
+    if (s.approvals?.skeleton) {
+      const head = (await ssh(workspace, ['git', '-C', p.wt, 'rev-parse', 'HEAD'])).trim()
+      if (!(s.checks?.code?.passed && s.checks.code.sha === head)) throw new Error(`${id}: orch.check stage 'code' has not passed on the current commit ${short(head)}`)
+    }
+    const judged = cfg.agents?.critic?.enabled !== false || cfg.agents?.gate?.enabled !== false
+    if (judged && !s.verdicts?.code?.passed) throw new Error(`${id}: the code gate has not passed (recordGate stage 'code')`)
+    return ssh(workspace, ['env', `AGENT_NS=${p.state === `.agents/${id}` ? '' : workspace}`, 'agent-ship', name('id', id)])
   },
   async clean({ workspace, id, force }) {
     if (force !== undefined && typeof force !== 'boolean') throw new Error('force must be a boolean')
-    return ssh(workspace, ['agent-clean', name('id', id), ...(force ? ['--force'] : [])])
+    name('id', id)
+    // Throwing work away is the user's: force needs approval('drop') on the task.
+    if (force && !(await readState(await taskOf(id))).approvals?.drop) throw new Error(`${id}: clean({ force }) discards unshipped work; record the user's word with approval({ id, stage: 'drop' }) first`)
+    const p = await paths(workspace, id)
+    return ssh(workspace, ['env', `AGENT_NS=${p.state === `.agents/${id}` ? '' : workspace}`, 'agent-clean', id, ...(force ? ['--force'] : [])])
   },
 }
+const GATED_STATE = ['approvals', 'checks', 'tests', 'verdicts']
 
 /** The read-only door (`skel code --read`, for reviewers): these methods and nothing else. */
 const READ = ['workspaces', 'projects', 'config', 'link', 'open', 'issue', 'findIssues', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads'] as const
 export const orchRead: typeof orch = {
   ...Object.fromEntries(READ.map((m) => [m, orch[m]])),
+  // The issue without recording its agent id: the read door writes nothing.
+  async issue({ id } = {}) {
+    const cfg = await loadConfig()
+    const issue = await trackers[cfg.tracker.adapter]().get(trackerScope(cfg, checkId(id)))
+    return { ...issue, agentId: agentIdOf(issue.id) }
+  },
   // Read only: the state, never a change to it.
   async state(input = {}) {
     if (input.set !== undefined) throw new Error('the read-only door cannot change task state')
