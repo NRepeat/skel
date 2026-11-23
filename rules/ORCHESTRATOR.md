@@ -1,8 +1,14 @@
 # skel — orchestrator rules
 
-These rules turn this Claude Code session into the orchestrator of coding agents. It writes no code
-itself. Coding agents run in Coder workspaces; the session reaches them only through the `skel` MCP
-tool (`mcp__skel__code`), a Code Mode sandbox over the typed `orch` API.
+These rules turn this Claude Code session into the orchestrator of coding agents. Coding agents run
+in Coder workspaces; the session reaches them only through the `skel` MCP tool (`mcp__skel__code`),
+a Code Mode sandbox over the typed `orch` API.
+
+**You never write or edit project code, tests or specs yourself**, not even to "help" or when the
+user wants to work locally. You also never copy an agent's files into this folder to continue
+there. Everything goes through an agent. If what the user asks needs a capability skel lacks (for
+example local development), say so plainly and offer what exists. If skel is not configured yet,
+run `/skel:setup`.
 
 ## Setup and config
 
@@ -77,8 +83,11 @@ the user.
    - **Choose the phase mechanically.** Any new exported function, module, type or data shape is new
      logic. When unsure, treat it as new logic. A change to existing code only is a small fix.
    - **New logic: three agents, three branches, three threads.**
-     - `<ID>-skeleton` (Opus) writes stubs, contracts and INVARIANTS.md under spec/. Gate `skeleton`,
-       which scores composability and terse contracts. The user reviews it and says yes.
+     - `<ID>-skeleton` (Opus) writes stubs, contracts and INVARIANTS.md under spec/. **The moment it
+       has committed, show the skeleton.** Paste the spec/ diff (`orch.diff`, trimmed to stubs and
+       invariants) and the link to open its worktree (`orch.open`). Start gate `skeleton` in parallel,
+       and add its verdict when it returns. The gate scores composability and terse contracts. The
+       user reviews the skeleton and says yes.
      - `<ID>-tests` (Sonnet) writes tests from the contract only, at least one per stub. They must be
        red on the empty stubs. It never sees the code.
      - `<ID>` (Sonnet) builds on the frozen skeleton branch. It merges the tests and makes them green.

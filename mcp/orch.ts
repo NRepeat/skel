@@ -41,6 +41,11 @@ declare const orch: {
   findIssues(input: { query: string; limit?: number }): Promise<{ id: string; title: string; state: string; project: string | null }[]>
   /** The delivery link for a task from config.preview_url[workspace] ({id} {branch} {branch_slug} {pr}), or null. */
   link(input: { workspace: string; id: string; pr?: number }): Promise<string | null>
+  /**
+   * Ways to open an agent's worktree (e.g. '<id>-skeleton') in an editor on the user's machine, over the
+   * ssh hosts that "coder config-ssh" sets up. Show them to the user; on a Mac you may run the zed command.
+   */
+  open(input: { workspace: string; id: string }): Promise<{ zed: string; vscode: string; cursor: string; ssh: string }>
   /** Merge the task's verified PR (squash, delete branch). Only when config.policy.ship is 'merge' AND the user said go. Never deploys to prod. */
   mergePr(input: { workspace: string; id: string }): Promise<string>
   /** Agents started in a workspace. session=false: the Claude session has ended. */
@@ -464,6 +469,18 @@ export const orch: Record<string, (input?: any) => Promise<unknown>> = {
   projects: () => loadConfig(),
   config: () => loadConfig(),
 
+  // Editor links to an agent's worktree, over the ssh hosts `coder config-ssh` writes (coder.<workspace>).
+  async open({ workspace, id }) {
+    const path = `/home/coder/agents/${name('id', id)}`
+    const host = `coder.${name('workspace', workspace)}`
+    return {
+      zed: `zed ssh://${host}${path}`,
+      vscode: `vscode://vscode-remote/ssh-remote+${host}${path}`,
+      cursor: `cursor://vscode-remote/ssh-remote+${host}${path}`,
+      ssh: `ssh ${host} -t 'cd ${path} && exec $SHELL -l'`,
+    }
+  },
+
   async link({ workspace, id, pr }) {
     name('workspace', workspace)
     name('id', id)
@@ -780,7 +797,7 @@ ${verifyRule(id)}\n`,
 }
 
 /** The read-only door (MCP `orch-read`, for reviewers): these methods and nothing else. */
-const READ = ['workspaces', 'projects', 'config', 'link', 'issue', 'findIssues', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads', 'similar'] as const
+const READ = ['workspaces', 'projects', 'config', 'link', 'open', 'issue', 'findIssues', 'agents', 'summary', 'diff', 'reviewResult', 'clientNote', 'threads', 'similar'] as const
 export const orchRead: typeof orch = Object.fromEntries(READ.map((m) => [m, orch[m]]))
 
 export const ORCH_READ_TYPES = `
