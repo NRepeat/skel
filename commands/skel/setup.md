@@ -1,6 +1,6 @@
 ---
 description: Guided setup — walk the user through skel's config step by step, as a checklist
-allowed-tools: Bash(skel *), Bash(coder list*), Read
+allowed-tools: Bash(skel code*), Bash(skel describe*), Bash(skel doctor*), Bash(skel config *), Bash(skel init*), Bash(skel arch render*), Bash(coder list*), Read
 ---
 
 <objective>

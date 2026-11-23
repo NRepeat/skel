@@ -1,7 +1,7 @@
 ---
 description: Show this project's agents' open questions, and answer one
 argument-hint: [<agent id> <answer>]
-allowed-tools: Bash(skel *), Read, Agent
+allowed-tools: Bash(skel code*), Read, Agent
 ---
 
 <objective>

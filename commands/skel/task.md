@@ -1,7 +1,7 @@
 ---
 description: Run a coding task through the skel pipeline (context, prompt gate, skeleton, tests, code, gate, ship)
 argument-hint: <issue id or task text>
-allowed-tools: Bash(skel *), Read, Glob, Grep, Agent
+allowed-tools: Bash(skel code*), Bash(skel describe*), Bash(skel config get*), Read, Glob, Grep, Agent
 ---
 
 <objective>

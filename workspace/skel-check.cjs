@@ -198,9 +198,17 @@ function tsDoc(doc) {
 function tsStubs(text) {
   // `declare` is optional in a .d.ts: everything there is ambient.
   const fns = new Map(), classes = new Set([...text.matchAll(/export\s+(?:declare\s+)?(?:abstract\s+)?class\s+(\w+)/g)].map((m) => m[1]))
-  const re = /(?:\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*)?export\s+(?:declare\s+)?(?:async\s+)?function\s+(\w+)\s*(?:<[^>]*>)?\s*\(/g
+  const re = /(?:\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*)?export\s+(?:declare\s+)?(?:async\s+)?function\s+(\w+)\s*/g
   for (const m of text.matchAll(re)) {
     let i = m.index + m[0].length, depth = 1
+    // Type parameters, nested ones included (`<T extends Map<K, V>>`); `=>` inside them is no closer.
+    if (text[i] === '<') {
+      let d = 0
+      for (; i < text.length; i++) { if (text[i] === '<') d++; else if (text[i] === '>' && text[i - 1] !== '=' && --d === 0) { i++; break } }
+      while (/\s/.test(text[i] ?? '')) i++
+    }
+    if (text[i] !== '(') continue
+    i++
     const start = i
     for (; i < text.length && depth; i++) { if (text[i] === '(') depth++; else if (text[i] === ')') depth-- }
     const doc = tsDoc(m[1] ?? '')
@@ -216,8 +224,13 @@ function goStubs(text) {
   const lines = text.split('\n'), fns = []
   const errs = new Set([...text.matchAll(/^\s*(?:var\s+)?(Err\w+)\s*=/gm)].map((m) => m[1]))
   lines.forEach((l, i) => {
-    const m = l.match(/^func\s+([A-Z]\w*)\s*\((.*?)\)\s*(.*?)\s*\{/)
-    if (!m) return
+    // Balanced parameters: a func-typed parameter (`cb func(a, b int) error`) holds parentheses of its own.
+    const head = l.match(/^func\s+([A-Z]\w*)\s*(?=\()/)
+    if (!head) return
+    const [params, after] = balanced(l, head[0].length)
+    const brace = l.lastIndexOf('{')
+    if (brace < after) return
+    const m = [null, head[1], params, l.slice(after, brace).trim()]
     let j = i - 1
     while (j >= 0 && lines[j].startsWith('//')) j--
     const doc = lines.slice(j + 1, i).map((d) => d.replace(/^\/\/ ?/, ''))

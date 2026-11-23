@@ -244,7 +244,8 @@ async function coder(args: string[], input?: string): Promise<string> {
     let err = ''
     child.stdout.on('data', (d) => (out += d))
     child.stderr.on('data', (d) => (err += d))
-    const timer = setTimeout(() => child.kill('SIGTERM'), 5 * 60_000)
+    // Per call; a check() whose project tests run longer is cut here (README, Limitations).
+    const timer = setTimeout(() => child.kill('SIGTERM'), 15 * 60_000)
     child.on('close', (code) => {
       clearTimeout(timer)
       if (code === 0) resolve(out.trim())
@@ -317,7 +318,9 @@ function local(command: string[], input?: string): Promise<string> {
     child.stdout.on('data', (d) => (out += d))
     child.stderr.on('data', (d) => (err += d))
     child.on('error', reject)
-    child.on('close', (code) => code === 0 ? resolve(out.trim()) : reject(new Error((err || out).trim().split('\n').slice(-5).join('\n') || `${command[0]} exited ${code}`)))
+    // The same bound as a Coder call: a hung command fails the call instead of the whole `skel code` run.
+    const timer = setTimeout(() => child.kill('SIGTERM'), 15 * 60_000)
+    child.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve(out.trim()) : reject(new Error((err || out).trim().split('\n').slice(-5).join('\n') || `${command[0]} exited ${code ?? 'on a signal (timed out?)'}`)) })
     child.stdin.end(input ?? '')
   })
 }

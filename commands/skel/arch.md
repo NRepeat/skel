@@ -1,7 +1,7 @@
 ---
 description: Architecture report — modules, erosion, cross-module edges, cycles, leaks, trend; proposes, never changes code
 argument-hint: "[<workspace>]"
-allowed-tools: Bash(skel *), Read
+allowed-tools: Bash(skel code*), Bash(skel describe*), Bash(skel arch render), Read
 ---
 
 <objective>

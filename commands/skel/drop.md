@@ -1,7 +1,7 @@
 ---
 description: Drop a task completely — its agents, branches and tracker state
 argument-hint: <task id>
-allowed-tools: Bash(skel *)
+allowed-tools: Bash(skel code*)
 ---
 
 <objective>

@@ -1,7 +1,7 @@
 ---
 description: Show or change skel settings (policy, agents, models, effort, tracker, projects)
 argument-hint: [<file>.<key> <value>] | [what you want, in words]
-allowed-tools: Bash(skel *)
+allowed-tools: Bash(skel code*), Bash(skel config *), Bash(skel describe*)
 ---
 
 <objective>

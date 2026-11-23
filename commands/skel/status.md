@@ -1,6 +1,6 @@
 ---
 description: Show every skel agent and where each task stands
-allowed-tools: Bash(skel *)
+allowed-tools: Bash(skel code*)
 ---
 
 <objective>

@@ -1,7 +1,7 @@
 ---
 description: Find, read or take an issue from the tracker
 argument-hint: <issue id> | find <query>
-allowed-tools: Bash(skel *), Read, Glob, Grep, Agent
+allowed-tools: Bash(skel code*), Bash(skel config get*), Read, Glob, Grep, Agent
 ---
 
 <objective>

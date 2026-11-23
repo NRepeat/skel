@@ -1,6 +1,6 @@
 ---
 description: Write a handoff — what is done, what is open, the next step
-allowed-tools: Bash(skel *), Read, Write, Glob
+allowed-tools: Bash(skel code*), Read, Write, Glob
 ---
 
 <objective>

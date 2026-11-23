@@ -551,6 +551,21 @@ function signature(files: Record<string, string>, args: string[] = []) {
 const ts = (body: string) => ({ 'spec/src/x.d.ts': body })
 const fn = (doc: string, sig: string) => `/**\n * ${doc.split('\n').join('\n * ')}\n */\nexport declare function ${sig}\n`
 
+test('stub parsing: nested generics in TS and func-typed parameters in Go are functions too (F23)', () => {
+  const tsr = repo({ 'README.md': 'x' })
+  tsr.git('checkout', '-qb', 'agent/G-1-skeleton')
+  tsr.write(ts(fn('Pick one value.', 'pick<T extends Map<string, Array<number>>, F extends (x: T) => number>(m: T, f: F, key: string): number')))
+  // Found: so it is asked for its contract (a stub skel-check could not parse would get no such failure).
+  assert.ok(check(tsr.d, ['skeleton', '--base', 'main']).failures.some((f) => f.rule === 'no-contract' && f.component === 'spec/src/x.d.ts'))
+  const r = spawnSync('node', ['-e', `
+    const src = require('fs').readFileSync(${JSON.stringify(CHECK)}, 'utf8')
+    const body = src.slice(src.indexOf('function splitParams'), src.indexOf('/** A Rust contract file'))
+    const f = new Function(body + '; return goStubs')()
+    console.log(JSON.stringify(f('// Retry calls fn until it succeeds.\\nfunc Retry(fn func(a, b int) error, times int) (int, error) {\\n\\tpanic("skeleton")\\n}\\n').fns.map((x) => [x.name, x.arity, x.returns])))`], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  assert.deepEqual(JSON.parse(r.stdout), [['Retry', 2, '(int,error)']])
+})
+
 test('signature rules, TypeScript: each [check] rule fails on its smell and passes on the fix', () => {
   const cases: [string, string, string, 'error' | 'warn'][] = [
     ['F-params', fn('Quote a trip.', 'quote(from: string, to: string, adults: number, kids: number, cur: string): number'), fn('Quote a trip.', 'quote(trip: Trip): number') + 'export type Trip = { readonly from: string }\n', 'error'],

@@ -1,7 +1,7 @@
 ---
 description: The user approves shipping a task; open the PR and run the review loop
 argument-hint: <task id>
-allowed-tools: Bash(skel *), Read, Agent
+allowed-tools: Bash(skel code*), Read, Agent
 ---
 
 <objective>
