@@ -10,7 +10,8 @@ export type Issue = { id: string; title: string; description: string; project: s
 export type Tracker = {
   get(id: string): Promise<Issue>
   setState(id: string, state: string): Promise<string>
-  find(query: string, limit: number): Promise<Pick<Issue, 'id' | 'title' | 'state' | 'project'>[]>
+  /** repos: GitHub only, the project's repos; the search is limited to them. */
+  find(query: string, limit: number, repos?: string[]): Promise<Pick<Issue, 'id' | 'title' | 'state' | 'project'>[]>
 }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._/#-]{0,80}$/
@@ -78,8 +79,10 @@ function github(): Tracker {
       await gh(['issue', 'edit', n, '-R', repo, '--add-label', want, ...stale.flatMap((l: string) => ['--remove-label', l])])
       return `${id}: ${want}`
     },
-    async find(query, limit) {
-      const out = JSON.parse(await gh(['search', 'issues', query, '--limit', String(limit), '--json', 'number,title,state,repository']))
+    async find(query, limit, repos = []) {
+      if (!repos.length) throw new Error('no GitHub repos in this project (projects.json repos, or tracker.repos): nothing to search')
+      // `--` ends gh's options: a query starting with "-" stays a query.
+      const out = JSON.parse(await gh(['search', 'issues', '--limit', String(limit), '--json', 'number,title,state,repository', ...repos.flatMap((r) => ['--repo', r]), '--', query]))
       return out.map((i: any) => ({ id: `${i.repository.nameWithOwner}#${i.number}`, title: i.title, state: i.state, project: i.repository.nameWithOwner }))
     },
   }

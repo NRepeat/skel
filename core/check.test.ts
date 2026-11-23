@@ -357,7 +357,7 @@ pub fn raises_percent__Invalid(code: &str) -> bool { !code.contains('-') }
 
 test('orch.check runs skel-check in the agent worktree (local backend), counts attempts per component, writes rework notes', async () => {
   const { symlinkSync, mkdirSync: mk, writeFileSync: w } = await import('node:fs')
-  const { orch, orchRead } = await import('./orch.ts')
+  const { orch, orchRead, trustProject } = await import('./orch.ts')
   const home = mkdtempSync(join(tmpdir(), 'skel-home-'))
   const r = repo({ 'package.json': '{"type":"module","scripts":{"test":"node --test"}}' })
   r.git('checkout', '-qb', 'agent/C-1-skeleton')
@@ -374,6 +374,9 @@ test('orch.check runs skel-check in the agent worktree (local backend), counts a
   const saved = { HOME: process.env.HOME, PATH: process.env.PATH }
   Object.assign(process.env, { HOME: home, PATH: `${bin}:${process.env.PATH}`, SKEL_HOME: conf, SKEL_CHECK_OFFLINE: '1' })
   try {
+    // projects.local and check are security keys: untrusted, they are ignored (F10).
+    await assert.rejects(() => orch.check({ workspace: 'fx', id: 'C-1', stage: 'skeleton' }), /not trusted on this machine: the user runs `skel trust`/)
+    await trustProject(conf)
     const sk = await orch.check({ workspace: 'fx', id: 'C-1', stage: 'skeleton' }) as any
     assert.equal(sk.passed, true, JSON.stringify(sk.failures))
     assert.equal(sk.notes, null)

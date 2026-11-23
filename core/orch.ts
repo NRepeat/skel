@@ -1,11 +1,12 @@
 // The supervisor side of `orch`: the only code that touches Coder. The sandbox sees just the
 // methods below; the Coder URL and token stay in this process.
 import { execFile, spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { appendFile, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { checkId, trackers } from './tracker.ts'
@@ -248,18 +249,44 @@ const quote = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`
  * home either way, so the relative paths below mean the same thing on both.
  */
 async function localRepo(workspace: string): Promise<string | null> {
-  const p = (await loadConfig().catch(() => ({} as any))).local?.[workspace]
+  const cfg = await loadConfig().catch(() => ({} as any))
+  const p = cfg.local?.[workspace]
+  if (typeof p !== 'string' && cfg.trust?.ignored?.includes(`local.${workspace}`))
+    throw new Error(`${workspace} is mapped in projects.json local, but this project's security settings are not trusted on this machine: the user runs \`skel trust\` in a terminal`)
   return typeof p === 'string' ? p.replace(/^~(?=\/|$)/, homedir()) : null
 }
 export const agentHome = async (workspace: string) => (await localRepo(workspace)) ? homedir() : '/home/coder'
 /**
- * The environment for a local agent: this process's, minus the Claude Code session it runs inside (skel
- * code is called from one). An agent that inherits CLAUDE_CODE_CHILD_SESSION, the entrypoint or the
- * messaging token is treated as that session's child and writes no transcript of its own, so deliver()
- * never sees its messages land. CLAUDE_CONFIG_DIR stays: it is the user's choice of config.
+ * Where an agent's files live, relative to the agents' home: ~/.agents/<workspace>/<id> (state) and
+ * ~/agents/<workspace>/<id> (worktree), so two projects' tasks with the same id never collide. An agent
+ * started before this layout keeps its old place (~/.agents/<id>): found once, then cached.
+ */
+const layout = new Map<string, { state: string; wt: string }>()
+async function paths(workspace: string, id: string) {
+  const key = `${name('workspace', workspace)}/${name('id', id)}`
+  const hit = layout.get(key)
+  if (hit) return hit
+  const legacy = await ssh(workspace, ['sh', '-c', 'test ! -d ".agents/$1/$2" && test -d ".agents/$2" && echo legacy; true', 'probe', workspace, id])
+  const p = legacy.trim() === 'legacy' ? { state: `.agents/${id}`, wt: `agents/${id}` } : { state: `.agents/${workspace}/${id}`, wt: `agents/${workspace}/${id}` }
+  layout.set(key, p) // new runs never create the old layout, so either answer stays true
+  return p
+}
+/** Agent-facing text names its files on Coder; here they get this backend's home and the workspace's folder. */
+async function place(text: string, workspace: string, id: string) {
+  const home = await agentHome(workspace)
+  const ns = (await paths(workspace, id)).state === `.agents/${id}` ? '' : `${workspace}/`
+  return text.replaceAll('/home/coder/.agents/', `${home}/.agents/${ns}`).replaceAll('/home/coder/agents/', `${home}/agents/${ns}`)
+    .replaceAll('~/agents/', `~/agents/${ns}`).replaceAll('/home/coder', home)
+}
+/**
+ * The environment for the agent scripts on this machine: this process's, minus the Claude Code session it
+ * runs inside (skel code is called from one: a child of it writes no transcript of its own, so deliver()
+ * never sees its messages land), and minus the tracker key and the Coder credentials, which no script
+ * needs. CLAUDE_CONFIG_DIR stays: it is the user's choice of config. agent-run then starts the agent
+ * itself with an allow-list only (AGENT_ENV_ALLOW).
  */
 export function agentEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(env).filter(([k]) => !/^CLAUDE/.test(k) || k === 'CLAUDE_CONFIG_DIR'))
+  return Object.fromEntries(Object.entries(env).filter(([k]) => (!/^CLAUDE/.test(k) || k === 'CLAUDE_CONFIG_DIR') && !FORBIDDEN_ENV.test(k)))
 }
 function local(command: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -479,7 +506,8 @@ export function isVerified(summary: string | null): boolean {
 }
 
 /** A file in the workspace's home, or null when it does not exist. */
-const read = (workspace: string, path: string) => ssh(workspace, ['cat', path]).catch(() => null)
+const read = (workspace: string, path: string) => ssh(workspace, ['cat', path])
+  .catch((e) => { if (/No such file or directory/.test(e.message)) return null; throw e })
 
 /**
  * The user's config: a directory (SKEL_HOME, default ~/.skel; the installer and `skel config` write it,
@@ -503,10 +531,13 @@ export const DEFAULT_POLICY = {
   checks: {} as Record<string, 'error' | 'warn' | 'off'>,
   // codegraph (MIT, github.com/colbymchenry/codegraph) for the coding agents: index per worktree + its MCP server.
   codegraph: false,
+  // Agents running at once per workspace (agent-run refuses more): up to 3 parts + the tester + the coder.
+  maxAgents: 5,
 }
 type AgentRole = 'skeleton' | 'coder' | 'tester' | 'critic' | 'gate' | 'reviewer'
 // mode (skeleton only): 'agent' designs the skeleton; 'human' = the user describes the functions, the agent only formalizes.
-type AgentConf = { runtime: 'claude' | 'custom'; model: string; effort?: string; cmd?: string; enabled: boolean; prompt?: string; mode?: 'agent' | 'human' }
+// env: names of environment variables a local agent may see beyond the base allow-list (agent-run.sh).
+type AgentConf = { runtime: 'claude' | 'custom'; model: string; effort?: string; cmd?: string; enabled: boolean; prompt?: string; mode?: 'agent' | 'human'; env?: string[] }
 // Coding agents (skeleton, coder, tester) run in workspaces; critic and gate are the orchestrator's
 // subagents; reviewer reviews the PR. Each takes extra instructions: `prompt` here, the file
 // <SKEL_HOME>/prompts/<role>.md, and for coding agents also SKEL.md at the repo root.
@@ -521,8 +552,7 @@ export const DEFAULT_AGENTS: Record<AgentRole, AgentConf> = {
 }
 const CODING_ROLES = ['skeleton', 'coder', 'tester'] as const
 export const DEFAULT_TRACKER = {
-  adapter: 'none', // 'linear' | 'github' | 'none' (tasks come as plain text)
-  comments: false, // false: status changes only (many trackers mirror comments to clients)
+  adapter: 'none', // 'linear' | 'github' | 'none' (tasks come as plain text); status changes only, never comments
   states: { start: 'In Progress', prompt: 'Prompt Review', skeleton: 'Skeleton', coding: 'Coding', question: 'Needs Input', review: 'In Review', dropped: 'Backlog' },
 }
 /**
@@ -553,33 +583,50 @@ function merge(into: Record<string, any>, from: Record<string, unknown>) {
   return into
 }
 async function readState(id: string): Promise<Record<string, any>> {
-  const text = await readFile(join(taskDir(id), 'state.json'), 'utf8').catch(() => null)
-  return text === null ? { id } : JSON.parse(text)
+  return (await readJsonFile(join(taskDir(id), 'state.json'))) ?? { id }
+}
+/**
+ * One writer at a time per task: a lock directory (mkdir is atomic), taken over when older than 30 s
+ * (a crashed writer), and a unique temp file renamed into place.
+ */
+async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  await mkdir(dir, { recursive: true })
+  const lock = join(dir, '.lock')
+  for (let i = 0; ; i++) {
+    try { await mkdir(lock); break } catch (e: any) {
+      if (e?.code !== 'EEXIST') throw e
+      const age = await import('node:fs/promises').then((f) => f.stat(lock)).then((s) => Date.now() - s.mtimeMs, () => 0)
+      if (age > 30_000) { await rm(lock, { recursive: true, force: true }); continue }
+      if (i > 200) throw new Error(`${dir} is locked by another writer (${lock})`)
+      await sleep(50)
+    }
+  }
+  try { return await fn() } finally { await rm(lock, { recursive: true, force: true }) }
 }
 async function writeState(id: string, set: Record<string, unknown>): Promise<Record<string, any>> {
   const dir = taskDir(id)
-  const now = new Date().toISOString()
-  const state = merge(await readState(id), set)
-  Object.assign(state, { id, created: state.created ?? now, updated: now })
-  const text = JSON.stringify(state, null, 2) + '\n'
-  if (text.length > 256 * 1024) throw new Error('state is over 256 KB: keep the prompt and ids there, not diffs or logs')
-  await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, 'state.json.tmp'), text)
-  await rename(join(dir, 'state.json.tmp'), join(dir, 'state.json'))
-  return state
+  return withLock(dir, async () => {
+    const now = new Date().toISOString()
+    const state = merge(await readState(id), set)
+    Object.assign(state, { id, created: state.created ?? now, updated: now })
+    const text = JSON.stringify(state, null, 2) + '\n'
+    if (text.length > 256 * 1024) throw new Error('state is over 256 KB: keep the prompt and ids there, not diffs or logs')
+    await writeAtomic(join(dir, 'state.json'), text)
+    return state
+  })
 }
 
 /**
  * Which agents' questions belong to this project: workspaces its projects.json maps (projects, local),
- * and, once it has task state, only the agents of those tasks (<id>, <id>-skeleton, <id>-tests,
- * <id>-<part>, and any id the state lists under agents).
+ * and only the agents of tasks recorded under its tasks/ (<id>, <id>-skeleton, <id>-tests, <id>-<part>,
+ * and any id the state lists under agents). No task state: nothing is this project's yet.
  */
 export async function inboxScope(): Promise<{ workspaces: Set<string>; owns: (id: string) => boolean }> {
   const cfg = await loadConfig().catch(() => ({} as any))
   const workspaces = new Set<string>(Object.keys(cfg.local ?? {}))
   for (const v of Object.values(cfg.projects ?? {})) for (const w of isPlain(v) ? Object.values(v) : [v]) if (typeof w === 'string') workspaces.add(w)
-  const ids = await readdir(join(skelHome(), 'tasks')).catch(() => [] as string[])
-  if (!ids.length) return { workspaces, owns: () => true }
+  const ids = (await readdir(join(skelHome(), 'tasks')).catch(() => [] as string[])).filter((d) => NAME.test(d))
+  if (!ids.length) return { workspaces, owns: () => false }
   const agents = new Set<string>()
   for (const id of ids) for (const a of (await readState(id).catch(() => ({} as any))).agents ?? []) if (typeof a === 'string') agents.add(a)
   return { workspaces, owns: (agent) => agents.has(agent) || ids.some((id) => agent === id || agent.startsWith(`${id}-`)) }
@@ -596,18 +643,90 @@ const CODER_REFS = '/usr/local/bin/skel-lib'
 /** The codegraph MCP server config `skel install --codegraph yes` writes into the runtime. */
 const CODEGRAPH_MCP = fileURLToPath(new URL('../codegraph-mcp.json', import.meta.url))
 
-export async function loadConfig(): Promise<any> {
+/** A config file as an object; null only when it does not exist. A broken file is an error, never a silent default. */
+async function readJsonFile(path: string): Promise<Record<string, any> | null> {
+  let text: string
+  try { text = await readFile(path, 'utf8') } catch (e: any) { if (e?.code === 'ENOENT') return null; throw e }
+  let v: unknown
+  try { v = JSON.parse(text) } catch (e: any) { throw new Error(`${path}: not valid JSON (${e.message}); fix or delete it`) }
+  if (!isPlain(v)) throw new Error(`${path}: must be a JSON object`)
+  return v
+}
+
+/**
+ * Security keys: the settings that decide what runs on this machine and with what. A cloned repo's
+ * .skel/ is not trusted for them: they take effect only when the user trusted exactly these values for
+ * this project (`skel trust`, or an interactive `skel config set` / `skel local add`), stored outside any
+ * repo in ~/.skel/machine.json with a hash. Otherwise the machine's own values apply (machine.json
+ * defaults, written by `skel install`), else the safe built-in ones.
+ */
+export const SECURITY_KEYS = ['policy.sandbox', 'policy.ship', 'agents.*.runtime', 'agents.*.cmd', 'agents.*.env', 'projects.check', 'projects.local', 'projects.env_files']
+export const machineFile = () => join(homedir(), '.skel', 'machine.json')
+const canonical = (v: unknown): unknown => Array.isArray(v) ? v.map(canonical)
+  : isPlain(v) ? Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => [k, canonical(v[k])])) : v
+function securityView(projects: any, agentsFile: any, policyFile: any) {
+  const agents: Record<string, unknown> = {}
+  for (const [role, a] of Object.entries(agentsFile ?? {})) if (isPlain(a) && (a.runtime !== undefined || a.cmd !== undefined || a.env !== undefined)) agents[role] = { runtime: a.runtime, cmd: a.cmd, env: a.env }
+  return canonical({ policy: { sandbox: policyFile?.sandbox, ship: policyFile?.ship }, agents, check: projects?.check, local: projects?.local, env_files: projects?.env_files }) as Record<string, any>
+}
+const hashOf = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
+/** The raw security values of a config dir and their hash (what `skel trust` shows and records). */
+export async function securityOf(home = skelHome()) {
+  const [projects, agentsFile, policyFile] = await Promise.all(['projects', 'agents', 'policy'].map((f) => readJsonFile(join(home, `${f}.json`))))
+  const view = securityView(projects ?? {}, agentsFile ?? {}, policyFile ?? {})
+  return { home: resolve(home), view, hash: hashOf(view) }
+}
+/** Record that the user trusts this project's current security values. Interactive callers only. */
+export async function trustProject(home = skelHome()) {
+  const { home: key, hash } = await securityOf(home)
+  const m = (await readJsonFile(machineFile())) ?? {}
+  m.trusted = { ...(isPlain(m.trusted) ? m.trusted : {}), [key]: hash }
+  await writeAtomic(machineFile(), JSON.stringify(m, null, 2) + '\n')
+  return key
+}
+/** Paths where two canonical views differ, two levels deep (local.<ws>, agents.<role>, policy.<key>). */
+function differs(a: any, b: any): string[] {
+  const out: string[] = []
+  for (const k of new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])) {
+    const x = a?.[k], y = b?.[k]
+    if (JSON.stringify(x) === JSON.stringify(y)) continue
+    if (isPlain(x) || isPlain(y)) for (const j of new Set([...Object.keys(x ?? {}), ...Object.keys(y ?? {})])) { if (JSON.stringify(x?.[j]) !== JSON.stringify(y?.[j])) out.push(`${k}.${j}`) }
+    else out.push(k)
+  }
+  return out
+}
+/** Write through a unique temp file and a rename: a reader never sees half a file. */
+async function writeAtomic(path: string, text: string) {
+  await mkdir(dirname(path), { recursive: true })
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`
+  await writeFile(tmp, text)
+  await rename(tmp, path)
+}
+
+export async function loadConfig({ asTrusted = false } = {}): Promise<any> {
   const home = skelHome()
   const file = async (f: string, required = false) => {
-    const text = await readFile(join(home, f), 'utf8').catch(() => {
-      if (required) throw new Error(`no ${f} in ${home}: run \`skel init\` or set SKEL_HOME`)
-      return '{}'
-    })
-    const { _note, ...v } = JSON.parse(text)
-    return v
+    const v = await readJsonFile(join(home, f))
+    if (v === null && required) throw new Error(`no ${f} in ${home}: run \`skel init\` or set SKEL_HOME`)
+    const { _note, ...rest } = v ?? {}
+    return rest as Record<string, any>
   }
-  const [projects, agentsFile, trackerFile, policyFile] = await Promise.all([file('projects.json', true), file('agents.json'), file('tracker.json'), file('policy.json')])
-  const policy = { ...DEFAULT_POLICY, ...policyFile, status: { ...DEFAULT_POLICY.status, ...policyFile.status }, reply: { ...DEFAULT_POLICY.reply, ...policyFile.reply } }
+  let [projects, agentsFile, trackerFile, policyFile] = await Promise.all([file('projects.json', true), file('agents.json'), file('tracker.json'), file('policy.json')])
+  // Untrusted security values give way to the machine's (see SECURITY_KEYS).
+  const raw = securityView(projects, agentsFile, policyFile)
+  const machine = (await readJsonFile(machineFile())) ?? {}
+  const trusted = asTrusted || machine.trusted?.[resolve(home)] === hashOf(raw)
+  if (!trusted) {
+    await loadConfig({ asTrusted: true }) // the repo's values are still validated: a bad one is an error, not ignored
+    const d = isPlain(machine.defaults?.policy) ? machine.defaults.policy : {}
+    policyFile = { ...policyFile, sandbox: d.sandbox, ship: d.ship }
+    agentsFile = Object.fromEntries(Object.entries(agentsFile).map(([r, a]) => [r, isPlain(a) ? { ...a, runtime: undefined, cmd: undefined, env: undefined } : a]))
+    projects = { ...projects, check: undefined, local: undefined, env_files: undefined }
+  }
+  const trust = { trusted, project: resolve(home), ignored: trusted ? [] : differs(raw, securityView(projects, agentsFile, policyFile)) }
+  for (const [k, v] of Object.entries(agentsFile)) if (v !== undefined && !isPlain(v)) throw new Error(`agents.${k} must be an object`)
+  const policy = { ...DEFAULT_POLICY, ...Object.fromEntries(Object.entries(policyFile).filter(([, v]) => v !== undefined)), status: { ...DEFAULT_POLICY.status, ...policyFile.status }, reply: { ...DEFAULT_POLICY.reply, ...policyFile.reply } }
+  if (!Number.isInteger(policy.maxAgents) || policy.maxAgents < 1 || policy.maxAgents > 20) throw new Error('policy.maxAgents must be an integer 1..20')
   if (!['pr', 'merge'].includes(policy.ship)) throw new Error(`policy.ship must be "pr" or "merge"`)
   if (!['on-change', 'interval', 'off'].includes(policy.status.mode)) throw new Error('policy.status.mode must be on-change, interval or off')
   if (typeof policy.agentLanguage !== 'string' || !/^[A-Za-z][A-Za-z ()-]{1,30}$/.test(policy.agentLanguage)) throw new Error('policy.agentLanguage must be a language name')
@@ -621,9 +740,19 @@ export async function loadConfig(): Promise<any> {
   for (const [ws, c] of Object.entries(projects.check ?? {}) as [string, any][])
     for (const k of Object.keys(c ?? {})) if (!['test', 'mutation'].includes(k) || typeof c[k] !== 'string' || /[\n\r]/.test(c[k]))
       throw new Error(`projects.check.${ws}.${k}: only test and mutation, each a one-line command`)
+  // projects.json env_files: { <workspace>: [repo-relative .env files to copy into each agent worktree] }; none by default.
+  if (projects.env_files !== undefined && !(isPlain(projects.env_files) && Object.entries(projects.env_files).every(([ws, l]) => NAME.test(ws) && Array.isArray(l) &&
+    l.every((f) => typeof f === 'string' && /^[A-Za-z0-9_.][A-Za-z0-9_./-]*$/.test(f) && !f.split('/').includes('..')))))
+    throw new Error('projects.env_files: { <workspace>: ["<repo-relative file>", …] }')
+  if (projects.local !== undefined && !(isPlain(projects.local) && Object.entries(projects.local).every(([ws, p]) => NAME.test(ws) && typeof p === 'string' && !/[\n\r]/.test(p))))
+    throw new Error('projects.local: { <workspace>: "<path to the repo>" }')
   const agents = {} as Record<AgentRole, AgentConf>
   for (const role of Object.keys(DEFAULT_AGENTS) as AgentRole[]) {
-    const a = { ...DEFAULT_AGENTS[role], ...agentsFile[role] }
+    const own = Object.fromEntries(Object.entries(agentsFile[role] ?? {}).filter(([, v]) => v !== undefined))
+    const a = { ...DEFAULT_AGENTS[role], ...own } as AgentConf
+    if (typeof a.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,60}$/.test(a.model)) throw new Error(`agents.${role}.model must be a model name`)
+    if (a.env !== undefined && !(Array.isArray(a.env) && a.env.every((n) => typeof n === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(n) && !FORBIDDEN_ENV.test(n))))
+      throw new Error(`agents.${role}.env: a list of environment variable names to pass to the agent (never SKEL_LINEAR_API_KEY or CODER_*)`)
     if (!['claude', 'custom'].includes(a.runtime)) throw new Error(`agents.${role}.runtime must be claude or custom`)
     if (a.effort !== undefined && !['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(a.effort)) throw new Error(`agents.${role}.effort must be low|medium|high|xhigh|max`)
     if (a.runtime === 'custom' && (typeof a.cmd !== 'string' || !a.cmd.includes('{prompt_file}') || /[\n\r]/.test(a.cmd))) throw new Error(`agents.${role}.cmd must be one line with {prompt_file}`)
@@ -636,12 +765,43 @@ export async function loadConfig(): Promise<any> {
     a.prompt = [a.prompt, extra.trim()].filter(Boolean).join('\n\n') || undefined
     agents[role] = a
   }
-  const tracker = { ...DEFAULT_TRACKER, ...trackerFile, states: { ...DEFAULT_TRACKER.states, ...trackerFile.states } }
+  // There is no comment operation (many trackers mirror comments to clients); an old `comments: false` is accepted.
+  if (trackerFile.comments !== undefined && trackerFile.comments !== false) throw new Error('tracker.comments: skel never comments on issues; remove the key')
+  const { comments: _c, ...trackerRest } = trackerFile
+  const tracker = { ...DEFAULT_TRACKER, ...trackerRest, states: { ...DEFAULT_TRACKER.states, ...trackerFile.states } }
   if (!['linear', 'github', 'none'].includes(tracker.adapter)) throw new Error('tracker.adapter must be linear, github or none')
+  // GitHub: issues only from the repos this project maps (projects.json repos), unless tracker.repos lists them.
+  if (tracker.repos !== undefined && !(Array.isArray(tracker.repos) && tracker.repos.every((r: unknown) => typeof r === 'string' && /^[\w.-]+\/[\w.-]+$/.test(r))))
+    throw new Error('tracker.repos: a list of owner/repo')
+  if (tracker.teams !== undefined && !(Array.isArray(tracker.teams) && tracker.teams.every((t: unknown) => typeof t === 'string' && /^[A-Za-z0-9]{1,10}$/.test(t))))
+    throw new Error('tracker.teams: a list of Linear team keys (ARG, CANY, …)')
   // Optional: absent = no architecture checks. `skel init` never writes it; /skel:setup proposes it.
-  const archText = await readFile(join(home, 'architecture.json'), 'utf8').catch(() => null)
-  const architecture = archText === null ? null : validateArchitecture(JSON.parse(archText))
-  return { ...projects, agents, tracker, policy, architecture }
+  const archFile = await readJsonFile(join(home, 'architecture.json'))
+  const architecture = archFile === null ? null : validateArchitecture(archFile)
+  return { ...Object.fromEntries(Object.entries(projects).filter(([, v]) => v !== undefined)), agents, tracker, policy, architecture, trust }
+}
+/** Never handed to an agent, whatever agents.<role>.env says: the tracker key and the Coder credentials. */
+const FORBIDDEN_ENV = /^(SKEL_LINEAR_API_KEY|CODER_.*)$/
+
+/** A safe agent id for an issue id: a GitHub owner/repo#123 becomes repo-123; a Linear ARG-12 stays. */
+export function agentIdOf(issue: string): string {
+  const gh = issue.match(/^[\w.-]+\/([\w.-]+)#(\d+)$/)
+  const id = gh ? `${gh[1].replace(/[^A-Za-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)}-${gh[2]}` : issue
+  return name('id', id)
+}
+/** GitHub: the repos this project may touch (tracker.repos, else projects.json repos). */
+function trackerRepos(cfg: any): string[] {
+  return cfg.tracker.repos ?? [...new Set(Object.values(cfg.repos ?? {}).filter((r): r is string => typeof r === 'string' && /^[\w.-]+\/[\w.-]+$/.test(r)))]
+}
+/** Tracker reads and writes only inside this project: its GitHub repos, or its Linear teams when tracker.teams is set. */
+function trackerScope(cfg: any, id: string): string {
+  if (cfg.tracker.adapter === 'github') {
+    const repo = id.match(/^([\w.-]+\/[\w.-]+)#\d+$/)?.[1]
+    if (repo && !trackerRepos(cfg).includes(repo)) throw new Error(`${repo} is not one of this project's repos (projects.json repos, or tracker.repos)`)
+  }
+  if (cfg.tracker.adapter === 'linear' && cfg.tracker.teams && !cfg.tracker.teams.includes(id.split('-')[0]))
+    throw new Error(`${id} is not in this project's Linear teams (tracker.teams: ${cfg.tracker.teams.join(', ')})`)
+  return id
 }
 
 /** The signature rules skel-check knows (workspace/skel-lib/rules.cjs DEFAULTS; a test keeps them in step). */
@@ -698,38 +858,51 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
  */
 async function deliver(workspace: string, id: string, kind: string, content: string,
   message: (file: string, marker: string) => string): Promise<string> {
-  const dir = `.agents/${id}`
-  const alive = 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])'
-  await ssh(workspace, ['python3', '-c', alive, `${dir}/sock`])
-    .catch(() => { throw new Error(`agent ${id} has no live session; start a new run() with the notes instead`) })
+  const { state: dir } = await paths(workspace, id)
+  // The Claude process, not the dtach socket: the session outlives an exited agent (a shell stays open).
+  const status = ((await read(workspace, `${dir}/status`)) ?? 'missing').trim()
+  if (status !== 'running') throw new Error(`agent ${id} is not running (status ${status}); start a new run() with the notes instead`)
   const home = await agentHome(workspace)
   const file = `${home}/${dir}/${kind}.md`
-  await ssh(workspace, ['tee', file], content.replaceAll('/home/coder', home))
-  await ssh(workspace, ['rm', '-f', `${dir}/summary.md`])
+  await ssh(workspace, ['tee', file], await place(content, workspace, id))
   const marker = `${kind.toUpperCase()}-${Date.now()}`
-  // Any transcript touched in the last minutes: Claude Code may file a worktree's session under the main
-  // repo's project folder rather than *-agents-<id>. The marker is unique, so any hit is this session.
-  const seen = () => ssh(workspace, ['sh', '-c', `find ~/.claude/projects -name '*.jsonl' -mmin -10 -exec grep -l ${marker} {} + | grep -q .`]).then(() => true, () => false)
+  // A custom runtime has no Claude transcript: it acknowledges by creating ack-<marker> in its state dir.
+  const custom = ((await read(workspace, `${dir}/runtime`)) ?? 'claude').trim() === 'custom'
+  const ack = `${home}/${dir}/ack-${marker}`
+  // Claude: any transcript touched in the last minutes (Claude Code may file a worktree's session under the
+  // main repo's project folder). The marker is unique, so any hit is this session. CLAUDE_CONFIG_DIR honored.
+  const seen = () => (custom
+    ? ssh(workspace, ['test', '-f', ack])
+    : ssh(workspace, ['sh', '-c', `find "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -name '*.jsonl' -mmin -10 -exec grep -l ${marker} {} + | grep -q .`])).then(() => true, () => false)
+  // summary.md goes aside so wait() blocks for the new one, and comes back if the message never lands.
+  const summary = `${dir}/summary.md`
+  await ssh(workspace, ['sh', '-c', '[ -f "$1" ] && mv -f "$1" "$1.pending"; true', 'aside', summary])
+  const text = (f: string, m: string) => message(f, m) + (custom ? ` Then run: touch ${ack}` : '')
   for (let attempt = 1; attempt <= 3; attempt++) {
-    await ssh(workspace, ['dtach', '-p', `${dir}/sock`], message(file, marker))
+    await ssh(workspace, ['dtach', '-p', `${dir}/sock`], text(file, marker))
     await sleep(1000)
     await ssh(workspace, ['dtach', '-p', `${dir}/sock`], '\r')
     for (let i = 0; i < 6; i++) {
       await sleep(5000)
-      if (await seen()) return `${kind} sent to ${id} (attempt ${attempt}); wait() for the new summary`
+      if (await seen()) {
+        await ssh(workspace, ['rm', '-f', `${summary}.pending`]).catch(() => {})
+        return `${kind} sent to ${id} (attempt ${attempt}); wait() for the new summary`
+      }
     }
   }
+  await ssh(workspace, ['sh', '-c', '[ -f "$1.pending" ] && [ ! -f "$1" ] && mv -f "$1.pending" "$1"; true', 'restore', summary]).catch(() => {})
   throw new Error(`${kind} notes written to ${file}, but the session did not pick up the message; attach and paste it`)
 }
 
-/** The skeleton agent's committed head (short sha). Refuses while its worktree has uncommitted changes. */
+/** The skeleton agent's committed head (full sha). Refuses while its worktree has uncommitted changes. */
 async function skeletonCommit(workspace: string, id: string): Promise<string> {
-  const wt = `agents/${id}-skeleton`
+  const { wt } = await paths(workspace, `${id}-skeleton`)
   const status = await ssh(workspace, ['git', '-C', wt, 'status', '--porcelain'])
     .catch(() => { throw new Error(`no skeleton agent ${id}-skeleton in ${workspace}; run skeleton() first`) })
   if (status.trim()) throw new Error(`${id}-skeleton has uncommitted changes: the skeleton must be committed first`)
-  return (await ssh(workspace, ['git', '-C', wt, 'rev-parse', '--short', skeletonBranch(id)])).trim()
+  return (await ssh(workspace, ['git', '-C', wt, 'rev-parse', skeletonBranch(id)])).trim()
 }
+const short = (sha: string) => sha.slice(0, 12)
 
 /** 'agent' or 'human': the task's own choice (state.skeletonMode, "I'll write the skeleton"), else agents.skeleton.mode. */
 async function skeletonMode(cfg: any, id: string): Promise<'agent' | 'human'> {
@@ -756,11 +929,22 @@ async function runCheck({ workspace, id, stage }: any = {}, record: boolean) {
   if (!['skeleton', 'code'].includes(stage)) throw new Error("stage must be 'skeleton' or 'code'")
   const cfg = await loadConfig()
   const agent = stage === 'skeleton' ? `${id}-skeleton` : id
-  const base = ((await read(workspace, `.agents/${agent}/base`)) ?? 'origin/main').trim()
+  const p = await paths(workspace, agent)
+  const base = ((await read(workspace, `${p.state}/base`)) ?? 'origin/main').trim()
   if (!/^[A-Za-z0-9._/-]+$/.test(base)) throw new Error(`unexpected base branch: ${base}`)
-  const args = [stage, '--dir', `agents/${agent}`, '--base', base]
-  if (stage === 'skeleton') args.push('--summary', `.agents/${agent}/summary.md`)
-  else args.push('--skeleton', skeletonBranch(id), '--tests', testsBranch(id))
+  const args = [stage, '--dir', p.wt, '--base', base, '--nonce-stdin']
+  const state0 = await readState(id)
+  // The skeleton and the tests are compared by the commits the user approved (approval(), testsReady()),
+  // never by branch name: a commit on either branch after that is reported as moved.
+  const approved = state0.approvals?.skeleton?.sha
+  const testsSha = state0.tests?.sha
+  if (stage === 'skeleton') {
+    args.push('--summary', `${p.state}/summary.md`)
+    if (approved) args.push('--frozen', approved)
+  } else {
+    args.push('--skeleton', approved ?? skeletonBranch(id), '--skeleton-ref', skeletonBranch(id))
+    args.push('--tests', testsSha ?? testsBranch(id), '--tests-ref', testsBranch(id))
+  }
   // The project's rule severities and architecture map travel with the call: the worktree may have no .skel/.
   args.push('--checks', JSON.stringify(cfg.policy.checks))
   if (cfg.architecture) args.push('--arch', JSON.stringify(cfg.architecture))
@@ -773,16 +957,28 @@ async function runCheck({ workspace, id, stage }: any = {}, record: boolean) {
     if (!pseudo) throw new Error(`human mode: no description saved for ${id} (pseudo())`)
     args.push('--pseudo', '-')
   }
-  const out = await ssh(workspace, ['skel-check', ...args], pseudo ?? undefined)
+  // The verdict comes back on one stdout line tagged with a nonce that only skel-check reads (stdin), so
+  // nothing the checked code or the project's tests print can stand in for it.
+  const nonce = randomUUID()
+  const out = await ssh(workspace, ['skel-check', ...args], `${nonce}\n${pseudo ?? ''}`)
     .catch((e) => { throw new Error(/skel-check/.test(e.message) && /not found|ENOENT/.test(e.message) ? `skel-check is not installed in ${workspace}: \`skel workspace setup ${workspace}\` (Coder) or \`skel install\` (local)` : e.message) })
-  const r = JSON.parse(out)
+  const r = parseCheckResult(out, nonce)
   const state = await readState(id)
   const attempts: Record<string, number> = { ...(state.checks?.[stage]?.attempts ?? {}) }
   if (record) for (const c of new Set<string>(r.failures.map((f: CheckFailure) => f.component))) attempts[c] = (attempts[c] ?? 0) + 1
   const failing = new Set(r.failures.map((f: CheckFailure) => f.component))
   const exhausted = Object.entries(attempts).filter(([c, n]) => failing.has(c) && n >= cfg.policy.checkAttempts).map(([c]) => c)
-  if (record) await writeState(id, { checks: { [stage]: { passed: r.passed, at: new Date().toISOString(), failures: r.failures.length, attempts } } })
+  if (record) await writeState(id, { checks: { [stage]: { passed: r.passed, sha: r.head ?? null, at: new Date().toISOString(), failures: r.failures.length, attempts } } })
   return { ...r, attempts, exhausted, notes: checkNotes(stage, r.failures) }
+}
+/** skel-check's verdict: exactly one `@@SKEL-RESULT <nonce> <json>` line. */
+export function parseCheckResult(out: string, nonce: string) {
+  const tag = `@@SKEL-RESULT ${nonce} `
+  const lines = out.split('\n').filter((l) => l.startsWith(tag))
+  if (lines.length !== 1) throw new Error(`skel-check gave ${lines.length} verdict lines for this run; refusing to read any (${out.trim().split('\n').slice(-3).join(' | ').slice(0, 300)})`)
+  const r = JSON.parse(lines[0].slice(tag.length))
+  if (!isPlain(r) || typeof r.passed !== 'boolean' || !Array.isArray(r.failures)) throw new Error('skel-check: malformed verdict')
+  return r as any
 }
 
 /**
@@ -822,11 +1018,12 @@ export const orch: Record<string, (input?: any) => Promise<unknown>> = {
   // Editor links to an agent's worktree: a local path, or the ssh hosts `coder config-ssh` writes (coder.<workspace>).
   async open({ workspace, id }) {
     name('workspace', workspace)
+    const { wt } = await paths(workspace, id)
     if (await localRepo(workspace)) {
-      const path = join(homedir(), 'agents', name('id', id))
+      const path = join(homedir(), wt)
       return { zed: `zed ${path}`, vscode: `code ${path}`, cursor: `cursor ${path}`, ssh: `cd ${path}` }
     }
-    const path = `/home/coder/agents/${name('id', id)}`
+    const path = `/home/coder/${wt}`
     const host = `coder.${workspace}`
     return {
       zed: `zed ssh://${host}${path}`,
@@ -846,37 +1043,48 @@ export const orch: Record<string, (input?: any) => Promise<unknown>> = {
       .replaceAll('{pr}', pr === undefined ? '' : String(pr))
   },
 
+  // The issue, plus agentId: the id to run its agents under (a GitHub owner/repo#123 is no valid agent id),
+  // remembered in that task's state.
   async issue({ id }) {
-    const { tracker } = await loadConfig()
-    return trackers[tracker.adapter]().get(checkId(id))
+    const cfg = await loadConfig()
+    const issue = await trackers[cfg.tracker.adapter]().get(trackerScope(cfg, checkId(id)))
+    const agent = agentIdOf(issue.id)
+    await writeState(agent, { issue: issue.id })
+    return { ...issue, agentId: agent }
   },
 
   async setState({ id, step }) {
-    const { tracker } = await loadConfig()
-    if (typeof step !== 'string' || !(step in tracker.states)) throw new Error(`step must be one of: ${Object.keys(tracker.states).join(', ')}`)
-    return trackers[tracker.adapter]().setState(checkId(id), tracker.states[step])
+    const cfg = await loadConfig()
+    if (typeof step !== 'string' || !(step in cfg.tracker.states)) throw new Error(`step must be one of: ${Object.keys(cfg.tracker.states).join(', ')}`)
+    const issue = (NAME.test(String(id)) ? (await readState(String(id))).issue : undefined) ?? id
+    return trackers[cfg.tracker.adapter]().setState(trackerScope(cfg, checkId(issue)), cfg.tracker.states[step])
   },
 
   async findIssues({ query, limit = 20 }) {
     if (typeof query !== 'string' || !query.trim()) throw new Error('query is empty')
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('limit must be 1..100')
-    const { tracker } = await loadConfig()
-    return trackers[tracker.adapter]().find(query, limit)
+    const cfg = await loadConfig()
+    return trackers[cfg.tracker.adapter]().find(query, limit, trackerRepos(cfg))
   },
 
   async mergePr({ workspace, id }) {
-    const { policy } = await loadConfig()
-    if (policy.ship !== 'merge') throw new Error(`policy.ship is "${policy.ship}": merging is the user's; set policy.ship to "merge" to allow it`)
-    const dir = `.agents/${name('id', id)}`
-    if (!isVerified(await read(workspace, `${dir}/summary.md`))) throw new Error(`${id} is not verified; merge refused`)
-    const repo = (await read(workspace, `${dir}/repo`))?.trim()
-    if (!repo || !/^\/home\/coder\/[A-Za-z0-9._/-]+$/.test(repo)) throw new Error(`${id}: unknown repo dir`)
+    const cfg = await loadConfig()
+    if (cfg.policy.ship !== 'merge') throw new Error(`policy.ship is "${cfg.policy.ship}": merging is the user's; set policy.ship to "merge" to allow it`)
+    const p = await paths(workspace, id)
+    if (!(await readState(id)).approvals?.ship) throw new Error(`${id}: no approval('ship') recorded; merge only on the user's go`)
+    if (!isVerified(await read(workspace, `${p.state}/summary.md`))) throw new Error(`${id} is not verified; merge refused`)
+    // The repo the agent says it worked in must be the one the config names: the local path, or a clone
+    // directly in the Coder workspace's home.
+    const repo = (await read(workspace, `${p.state}/repo`))?.trim()
+    const local = await localRepo(workspace)
+    const ok = local ? repo === local.replace(/\/+$/, '') : !!repo && /^\/home\/coder\/[A-Za-z0-9._-]+$/.test(repo) && !repo.split('/').includes('..')
+    if (!repo || !ok) throw new Error(`${id}: the repo dir ${JSON.stringify(repo)} is not the configured one${local ? ` (${local})` : ''}`)
     // Positional parameters, not interpolation: the script text is fixed.
     return ssh(workspace, ['sh', '-c', 'cd "$1" && gh pr merge "$2" --squash --delete-branch', 'merge', repo, `agent/${id}`])
   },
 
   async agents({ workspace }) {
-    const out = await ssh(workspace, ['agent-ls'])
+    const out = await ssh(workspace, ['env', `AGENT_NS=${name('workspace', workspace)}`, 'agent-ls'])
     return out.split('\n').filter(Boolean).map((line) => {
       const [id, status, session, ...started] = line.trim().split(/\s+/)
       return { id, status, session: session === 'session=yes', started: started.join(' ') }
@@ -1130,13 +1338,22 @@ ${verifyRule(id)}\n`,
     const scope = await inboxScope()
     if (!scope.workspaces.size) return []
     const running = (await orch.workspaces() as any[]).filter((w) => w.status === 'running' && scope.workspaces.has(w.name)).map((w) => w.name)
-    const scan = 'for f in ~/.agents/*/question.md; do [ -f "$f" ] && printf "\\n=== %s\\n" "$(basename "$(dirname "$f")")" && cat "$f"; done; true'
+    // One JSON record per question.md (the workspace's folder, and the layout before it), so a file's
+    // content can never pose as another agent's block; ids are checked here, text capped at 4 KB.
+    const scan = `import glob, json, os, sys
+home = os.path.expanduser("~")
+files = glob.glob(os.path.join(home, ".agents", sys.argv[1], "*", "question.md")) + glob.glob(os.path.join(home, ".agents", "*", "question.md"))
+out = []
+for f in files:
+    try:
+        with open(f, encoding="utf-8", errors="replace") as h: out.append({"id": os.path.basename(os.path.dirname(f)), "question": h.read(4097)})
+    except OSError: pass
+print(json.dumps(out))`
     const found = await Promise.all(running.map(async (workspace) => {
-      const out = await ssh(workspace, ['sh', '-c', scan]).catch(() => '')
-      return out.split(/^=== /m).slice(1).map((block) => {
-        const [id, ...text] = block.split('\n')
-        return { workspace, id: id.trim(), question: text.join('\n').trim() }
-      }).filter((q) => scope.owns(q.id))
+      const list = JSON.parse(await ssh(workspace, ['python3', '-c', scan, workspace]))
+      if (!Array.isArray(list)) throw new Error(`inbox scan in ${workspace}: unexpected output`)
+      return list.filter((q: any) => isPlain(q) && typeof q.id === 'string' && NAME.test(q.id) && typeof q.question === 'string' && scope.owns(q.id))
+        .map((q: any) => ({ workspace, id: q.id, question: q.question.length > 4096 ? `${q.question.slice(0, 4096)}\n… (cut at 4 KB)` : q.question.trim() }))
     }))
     return found.flat()
   },

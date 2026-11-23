@@ -106,5 +106,18 @@ func TestSkelContracts(t *testing.T) {
 		}
 	}
 	b, _ := json.Marshal(F{"meta": meta, "failures": failures})
-	fmt.Println("@@SKEL@@" + string(b))
+	fmt.Println("@@SKEL@@" + skelNonce() + string(b))
+}
+
+// skelNonce is the first line of stdin, written there by skel-check. An implementation's init() runs before
+// it (README, Limitations).
+func skelNonce() string {
+	b := make([]byte, 128)
+	n, _ := os.Stdin.Read(b)
+	for i := 0; i < n; i++ {
+		if b[i] == '\n' {
+			return string(b[:i])
+		}
+	}
+	return string(b[:n])
 }

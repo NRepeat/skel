@@ -33,7 +33,17 @@ if (stage === 'helper') {
 }
 if (!['skeleton', 'code', 'arch'].includes(stage)) usage()
 
-const dir = path.resolve(opt('--dir') ?? '.')
+// --dir is the agent's worktree; every check runs in a temporary worktree of its HEAD (main() switches
+// `dir`), so nothing skel-check or the project's tests write lands in the agent's tree.
+const origDir = path.resolve(opt('--dir') ?? '.')
+let dir = origDir
+// stdin: with --nonce-stdin the first line is the nonce that tags the verdict (only this process reads
+// it, so nothing the checked code or the tests print can forge one); the rest is the --pseudo - text.
+const stdinText = argv.includes('--nonce-stdin') || opt('--pseudo') === '-' ? fs.readFileSync(0, 'utf8') : ''
+const nl = stdinText.indexOf('\n')
+const nonce = argv.includes('--nonce-stdin') ? (nl < 0 ? stdinText : stdinText.slice(0, nl)).trim() || usage() : null
+const stdinRest = nonce === null ? stdinText : nl < 0 ? '' : stdinText.slice(nl + 1)
+const runNonce = require('node:crypto').randomUUID() // the same idea for the contract runners below
 const base = opt('--base') ?? 'origin/main'
 const skelRef = stage === 'code' ? (opt('--skeleton') ?? usage()) : 'HEAD'
 const offline = process.env.SKEL_CHECK_OFFLINE === '1'
@@ -91,13 +101,17 @@ const LOGIC = {
   go: (l) => /^\s*func\s/.test(l) && !/^\s*func\s*\([^)]*\)\s*Error\(\)\s*string/.test(l),
   rs: (l) => /^\s*(pub(\([\w:]+\))?\s+)?(const\s+)?(async\s+)?(unsafe\s+)?fn\s/.test(l),
 }
+// One import statement each, by its grammar: only names, braces, commas and the module string, then the
+// end of the line. Nothing else may share the line or hide between the parts (a lazy [\s\S]*? once let
+// `import {} from 'x'; export function backdoor() {…}` or `import os; os.system(…)` pass as imports).
 const IMPORT = {
-  ts: /^import\s[\s\S]*?from\s*['"][^'"]+['"];?[ \t]*$|^import\s*['"][^'"]+['"];?[ \t]*$|^export\s+\*\s+from\s*['"][^'"]+['"];?[ \t]*$/gm,
-  py: /^(from\s+\S+\s+)?import\s.*(\([\s\S]*?\))?.*$/gm,
-  go: /^import\s*\([\s\S]*?\)\s*$|^import\s+(\w+\s+)?"[^"]+"\s*$/gm,
-  rs: /^\s*(pub(\([\w:]+\))?\s+)?use\s[\s\S]*?;[ \t]*$/gm,
+  ts: /^import\s+(?:type\s+)?(?:[\w$]+\s*,?\s*)?(?:\*\s*as\s+[\w$]+|\{[\w$\s,]*\})?\s*from\s*(['"])[^'"\n]+\1[ \t]*;?[ \t]*$|^import\s*(['"])[^'"\n]+\2[ \t]*;?[ \t]*$|^export\s+(?:\*(?:\s+as\s+[\w$]+)?|(?:type\s+)?\{[\w$\s,]*\})\s*from\s*(['"])[^'"\n]+\3[ \t]*;?[ \t]*$/gm,
+  py: /^(?:from\s+[\w.]+\s+import\s+(?:\([\w\s,.]*\)|\*|[\w.]+(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*[\w.]+(?:[ \t]+as[ \t]+\w+)?)*)|import[ \t]+[\w.]+(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*[\w.]+(?:[ \t]+as[ \t]+\w+)?)*)[ \t]*(?:#[^\n]*)?$/gm,
+  go: /^import[ \t]*\((?:[ \t]*\n|[ \t]*(?:[\w.]+[ \t]+)?"[^"\n]+"[ \t]*(?:\/\/[^\n]*)?\n)*[ \t]*\)[ \t]*$|^import[ \t]+(?:[\w.]+[ \t]+)?"[^"\n]+"[ \t]*$/gm,
+  rs: /^[ \t]*(?:pub(?:\([\w:]+\))?[ \t]+)?use[ \t]+[\w:{}\s,*]+;[ \t]*$/gm,
 }
-const TEST_FILE = /(^|\/)(__tests__|tests?)\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(go|py)$|^tests\/.*\.rs$|(^|\/)test_[^/]*\.py$/
+// Test files by name. A directory alone is not enough below the root: src/test/x.ts may be product code.
+const TEST_FILE = /(^|\/)__tests__\/|^tests?\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(go|py)$|(^|\/)test_[^/]*\.py$/
 const MARKER = /^\s*(?:\/\/|#)\s*@skel:(begin|end)\s+(\S+)\s*$/
 
 /** The @skel:begin/end regions of a file: { regions: [{ name, start, end, body }], errors }. */
@@ -297,22 +311,33 @@ fn esc(s: &str) -> String { s.replace('\\\\', "\\\\\\\\").replace('"', "\\\\\\""
 fn errs_like(dbg: &str, v: &str) -> bool { dbg == v || dbg.starts_with(&format!("{}(", v)) || dbg.starts_with(&format!("{} ", v)) }
 #[test]
 fn skel_contracts() {
+  let mut nonce = String::new();
+  let _ = std::io::stdin().read_line(&mut nonce);
   std::panic::set_hook(Box::new(|_| {}));
   let mut out: Vec<String> = Vec::new();
 ${blocks.join('\n')}
-  println!("\\n@@SKEL@@[{}]", out.join(","));
+  println!("\\n@@SKEL@@{}[{}]", nonce.trim(), out.join(","));
 }
 `
 }
 
 // ---- executing contracts ---------------------------------------------------------------------
-const marked = (out) => { const i = out.lastIndexOf('@@SKEL@@'); return i < 0 ? null : JSON.parse(out.slice(i + 8).split('\n')[0]) }
+// Each runner reads runNonce from its stdin before the checked code loads, and tags its one result line
+// with it: output the implementation prints (a fake `@@SKEL@@[]`) is not a result. Exactly one line counts.
+const TAG = `@@SKEL@@${runNonce}`
+const marked = (out) => {
+  const hits = String(out).split('\n').filter((l) => l.startsWith(TAG))
+  return hits.length === 1 ? JSON.parse(hits[0].slice(TAG.length)) : null
+}
+const runnerInput = { input: `${runNonce}\n` }
 
 /** Run TS contracts (and, with impl paths, check them) in Node: the repo's tsx, else Node's type stripping, else npx tsx. */
 function runTs(jobs) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-check-'))
   const entry = path.join(tmp, 'entry.mjs')
   fs.writeFileSync(entry, `import { pathToFileURL } from 'node:url'
+import { readFileSync } from 'node:fs'
+const nonce = readFileSync(0, 'utf8').trim()
 const url = (p) => pathToFileURL(p).href
 const { check, describe } = await import(url(process.env.SKEL_LIB_TS))
 let fc = null
@@ -324,7 +349,7 @@ for (const j of JSON.parse(process.env.SKEL_JOBS)) {
     out.push({ ...j, meta: describe(c), failures: j.impl ? await check(await import(url(j.impl)), c, { component: j.component, fc }) : [] })
   } catch (e) { out.push({ ...j, error: String(e?.stack ?? e).split('\\n').slice(0, 4).join(' | ') }) }
 }
-console.log('\\n@@SKEL@@' + JSON.stringify(out))
+console.log('\\n@@SKEL@@' + nonce + JSON.stringify(out))
 `)
   let fcPath = ''
   try { fcPath = require.resolve('fast-check', { paths: [dir] }) } catch {}
@@ -339,7 +364,7 @@ console.log('\\n@@SKEL@@' + JSON.stringify(out))
   let last = ''
   try {
     for (const [cmd, args] of tries) {
-      const r = run(cmd, args, { env })
+      const r = run(cmd, args, { env, ...runnerInput })
       const res = r.stdout && marked(r.stdout)
       // A module the runtime cannot load (extensionless imports, path aliases): try the next runtime.
       if (res && !res.some((x) => /ERR_MODULE_NOT_FOUND|ERR_UNKNOWN_FILE_EXTENSION|ERR_UNSUPPORTED/.test(x.error ?? ''))) return res
@@ -352,6 +377,7 @@ console.log('\\n@@SKEL@@' + JSON.stringify(out))
 function runPy(jobs) {
   const code = `
 import importlib, importlib.util, json, os, sys
+nonce = sys.stdin.readline().strip()
 root = os.getcwd(); sys.path[:0] = [root, os.path.join(root, "src")]
 s = importlib.util.spec_from_file_location("skel_lib", os.environ["SKEL_LIB_PY"]); lib = importlib.util.module_from_spec(s); s.loader.exec_module(lib)
 try:
@@ -370,9 +396,9 @@ for j in json.loads(os.environ["SKEL_JOBS"]):
     except Exception as e:
         r["error"] = f"{type(e).__name__}: {e}"
     out.append(r)
-print("\\n@@SKEL@@" + json.dumps(out))
+print("\\n@@SKEL@@" + nonce + json.dumps(out))
 `
-  const r = run('python3', ['-c', code], { env: { ...process.env, SKEL_LIB_PY: path.join(LIB, '_skel.py'), SKEL_JOBS: JSON.stringify(jobs), PYTHONDONTWRITEBYTECODE: '1' } })
+  const r = run('python3', ['-c', code], { ...runnerInput, env: { ...process.env, SKEL_LIB_PY: path.join(LIB, '_skel.py'), SKEL_JOBS: JSON.stringify(jobs), PYTHONDONTWRITEBYTECODE: '1' } })
   const res = r.stdout && marked(r.stdout)
   if (!res) throw new Error(`cannot run the Python contracts: ${tail(r.stderr || r.stdout)}`)
   if (jobs.some((j) => j.implMod) && !res.some((x) => x.hypothesis)) skipped.push('hypothesis not installed: contracts ran on their examples only')
@@ -389,11 +415,17 @@ function runGo(specDir, implDir, signatures) {
   try {
     fs.writeFileSync(written[0], runner)
     if (implDir) fs.writeFileSync(written[1], contracts)
-    const r = run('go', ['test', '-v', '-count=1', '-run', '^TestSkelContracts$', `./${where}/`], { env: { ...process.env, ...(implDir ? {} : { SKEL_META: '1' }) } })
+    // Built, then run directly: `go test` does not hand its stdin to the test binary, and the nonce travels there.
+    const bin = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'skel-go-')), 'skel.test')
+    written.push(path.dirname(bin))
+    const env = { ...process.env, ...(implDir ? {} : { SKEL_META: '1' }) }
+    const b = run('go', ['test', '-c', '-o', bin, `./${where}/`], { env })
+    if (b.status !== 0) throw new Error(tail(b.stdout + b.stderr))
+    const r = run(bin, ['-test.v', '-test.count=1', '-test.run', '^TestSkelContracts$'], { ...runnerInput, env, cwd: path.join(dir, where) })
     const res = marked(r.stdout)
     if (!res) throw new Error(tail(r.stdout + r.stderr))
     return res
-  } finally { for (const f of written) fs.rmSync(f, { force: true }) }
+  } finally { for (const f of written) fs.rmSync(f, { recursive: true, force: true }) }
 }
 
 function tsc(files) {
@@ -434,6 +466,28 @@ function main() {
   const dirty = git('status', '--porcelain', '--untracked-files=no').trim()
   if (dirty) return fail('worktree', 'uncommitted', `commit first:\n${tail(dirty, 10)}`)
   for (const ref of [base, skelRef]) if (!refExists(ref)) return fail(ref, 'ref', `unknown ref ${ref}`)
+  const sha = (ref) => git('rev-parse', `${ref}^{commit}`).trim()
+  result.head = sha('HEAD')
+  // The frozen commits: the approved skeleton (and tests) by sha; a branch that moved after approval fails.
+  const frozen = opt('--frozen')
+  if (stage === 'skeleton' && frozen && (!refExists(frozen) || sha(frozen) !== result.head))
+    fail('skeleton', 'skeleton-moved', `the skeleton was approved at ${frozen.slice(0, 12)} and is now at ${result.head.slice(0, 12)}: no skeleton commits after the user's yes (a change goes through the user, then approval and skeletonUpdated)`)
+  for (const [flag, of] of [['--skeleton-ref', skelRef], ['--tests-ref', opt('--tests')]]) {
+    const ref = opt(flag)
+    if (stage === 'code' && ref && of && refExists(ref) && refExists(of) && sha(ref) !== sha(of))
+      fail(ref, flag === '--skeleton-ref' ? 'skeleton-moved' : 'tests-moved', `${ref} is at ${sha(ref).slice(0, 12)}, the approved commit is ${sha(of).slice(0, 12)}: it moved after approval; checked against the approved commit`)
+  }
+  // A temporary worktree of the committed HEAD, beside the agent's: temp files, builds and the project's
+  // tests write there. Untracked ignored things the checks need (node_modules, generated code) are linked.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-check-wt-'))
+  scratch = { root, wt: path.join(root, 'wt') }
+  git('-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-q', '--detach', scratch.wt, 'HEAD')
+  for (const entry of git('ls-files', '--others', '--ignored', '--exclude-standard', '--directory').split('\n').filter(Boolean)) {
+    const rel = entry.replace(/\/$/, ''), to = path.join(scratch.wt, rel)
+    if (rel.split('/').includes('..') || fs.existsSync(to) || !fs.existsSync(path.dirname(to))) continue
+    try { fs.symlinkSync(path.join(origDir, rel), to) } catch {}
+  }
+  dir = scratch.wt
 
   // What the skeleton changed: spec/ files and marker files, read from the skeleton's commit.
   const skel = changed(base, skelRef).filter((c) => c.status !== 'D')
@@ -471,8 +525,13 @@ function main() {
         continue
       }
       if (implFiles.includes(c.file)) continue // compared region by region below
-      if (testFiles.has(c.file) || TEST_FILE.test(c.file)) continue
-      fail(c.file, 'outside-skeleton', `the coder writes only inside @skel regions (+ imports) and tests (${c.status})`)
+      if (testFiles.has(c.file)) continue // compared with the tester's commit above
+      // New test files are the coder's own; the tests that were there before are the check, never edited or removed.
+      if (TEST_FILE.test(c.file)) {
+        if (c.status !== 'A') fail(c.file, 'tests-existing-changed', `an existing test may not be changed or deleted (${c.status}); add new test files, and ask (question.md) if an existing test is wrong`)
+        continue
+      }
+      fail(c.file, 'outside-skeleton', `the coder writes only inside @skel regions (+ imports) and new test files (${c.status})`)
     }
     for (const f of implFiles) {
       const lang = LANG(f), before = show(skelRef, f) ?? '', now = readHead(f)
@@ -599,7 +658,7 @@ function main() {
       fs.mkdirSync(testsDir, { recursive: true })
       fs.writeFileSync(path.join(testsDir, `${name}.rs`), rustTest(sf, meta, imp, path.join(dir, contract), stage === 'code', /\bproptest\b/.test(cargoToml)))
       try {
-        const r = run('cargo', ['test', '-q', '--test', name, ...(stage === 'skeleton' ? ['--no-run'] : ['--', '--nocapture'])])
+        const r = run('cargo', ['test', '-q', '--test', name, ...(stage === 'skeleton' ? ['--no-run'] : ['--', '--nocapture'])], runnerInput)
         if (stage === 'skeleton') { if (r.status !== 0) fail(contract, 'contract-load', tail(r.stderr || r.stdout, 20)) }
         else {
           const res = marked(r.stdout)
@@ -680,7 +739,7 @@ function main() {
       }
     }
     const pseudoOpt = opt('--pseudo')
-    if (pseudoOpt) comparePseudo(pseudoOpt === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(path.resolve(pseudoOpt), 'utf8'), fns)
+    if (pseudoOpt) comparePseudo(pseudoOpt === '-' ? stdinRest : fs.readFileSync(path.resolve(pseudoOpt), 'utf8'), fns)
   } else {
     // The architecture map over the change's source files (not spec/, not tests), plus a linter the repo configured.
     if (archConf) {
@@ -776,5 +835,13 @@ function comparePseudo(text, fns) {
 }
 
 const result = { stage }
-try { main() } catch (e) { fail('skel-check', 'internal', String(e.message ?? e)) }
-process.stdout.write(JSON.stringify({ ...result, passed: failures.length === 0, failures, warnings, skipped, checked }, null, 2) + '\n')
+let scratch = null
+try { main() } catch (e) { fail('skel-check', 'internal', String(e.message ?? e)) } finally {
+  if (scratch) {
+    spawnSync('git', ['-C', origDir, 'worktree', 'remove', '--force', scratch.wt], { stdio: 'ignore' })
+    fs.rmSync(scratch.root, { recursive: true, force: true })
+    spawnSync('git', ['-C', origDir, 'worktree', 'prune'], { stdio: 'ignore' })
+  }
+}
+const verdict = { ...result, passed: failures.length === 0, failures, warnings, skipped, checked }
+process.stdout.write(nonce ? `@@SKEL-RESULT ${nonce} ${JSON.stringify(verdict)}\n` : JSON.stringify(verdict, null, 2) + '\n')
