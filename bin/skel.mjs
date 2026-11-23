@@ -114,7 +114,7 @@ function install() {
     c.hooks.UserPromptSubmit = (c.hooks.UserPromptSubmit ?? []).filter((h) => !JSON.stringify(h).includes('/mcp/inbox.ts')).concat([{ hooks: [{ type: 'command', command: hook, timeout: 30 }] }])
     writeJson(s, c)
   })
-  console.log(`\ndone. Next: \`${NAME} config set projects.projects.<Name> <workspace>\` (or edit ${home}/projects.json), \`${NAME} workspace setup <workspace>\`, \`${NAME} doctor\`, then restart Claude Code and run /${NAME}:task.`)
+  console.log(`\ndone. Next: restart Claude Code here and run /${NAME}:setup — the orchestrator walks you through the config as a checklist (where code runs, projects, tracker, agents, policy), then /${NAME}:task.`)
 }
 
 function uninstall() {
