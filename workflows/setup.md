@@ -15,9 +15,12 @@ For each: one question with 2–4 options, recommendation first; apply the answe
 
 1. **Where code is developed.**
    - **Coder workspaces** (remote): `coder` must be logged in (`skel doctor`); list them with `coder list`.
-   - **Local** (this machine): per repo `skel local add <name> <path to the clone>`. It installs the
-     agent scripts and dtach and maps the repo. Agents get worktrees in `~/agents/<id>` and state in
-     `~/.agents`, with the user's own Claude Code login, MCP servers and settings. The user watches
+   - **Local** (this machine): per repo `skel local add <name> <path to the clone>`, which the user runs
+     in their own terminal (it changes a security key; give them the exact command). It installs the
+     agent scripts and dtach and maps the repo. Agents get worktrees in `~/agents/<ws>/<id>` and state in
+     `~/.agents/<ws>`, with the user's own Claude Code login, MCP servers and settings, and NOT isolated
+     from the user's account (Keychain, ~/.ssh). A cloned project's `.skel/` values for the security keys
+     count only after the user runs `skel trust`; `skel doctor` says what is ignored. The user watches
      the code in their editor (`orch.open` gives `zed <path>`). Never fall back to writing code yourself.
    - Both can be mixed.
    - **Where the user watches the agents' code.** Ask, then check it for every mapped workspace

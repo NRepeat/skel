@@ -103,7 +103,10 @@ was made are in **[docs/method.md](docs/method.md)**.
   sandbox is Deno, which `skel install` brings as the npm package `deno` (no sudo).
 - Where the agents run, per repo (you can mix both):
   - **Local**, on your machine: `skel local add <name> <path to clone>`. It needs `dtach`, and installs
-    it with brew or apt. Agents work in `~/agents/<id>` with your own Claude Code login.
+    it with brew or apt. Agents work in `~/agents/<workspace>/<id>` with your own Claude Code login.
+    **A local agent is not isolated from your account:** it runs as you, so it can read your Keychain
+    items, `~/.ssh`, and any file you can. skel narrows only its environment (an allow-list), the env
+    files it gets (`env_files`) and what it may change in your Claude config; use Coder for isolation.
   - **Coder**: one workspace per repo, prepared once with `skel workspace setup <workspace>`. Each
     workspace needs Claude Code (logged in), `gh` (logged in) and git.
 
@@ -147,7 +150,8 @@ time, so they go to `~/.claude/skel/defaults/{tracker,policy,agents}.json`, and 
 the examples when it creates a project's `.skel/`. A `--local` install into a folder that already
 has `.skel/` also writes the answers given into it. Change one project later with
 `skel config set tracker.adapter …` / `skel config set policy.sandbox …`. Without an answer, a
-reinstall keeps the saved defaults.
+reinstall keeps the saved defaults. The sandbox answer is also the machine's own default, in
+`~/.skel/machine.json`: what every project gets until you trust its own value (below).
 
 `skel install` puts everything under `~/.claude` and touches no project:
 - the runtime in `~/.claude/skel/`: `BRIEF.md` (the whole system in one page for agents), the orch
@@ -159,7 +163,12 @@ reinstall keeps the saved defaults.
   in `~/.claude/agents/`. Every path in that markdown is written as `~/.claude/skel/…`; with `--local`
   the installer renders it as `.claude/skel/…`. Agents installed under the old names (`critic.md`,
   `gate-reviewer.md`, `task-runner.md`) are removed, but only when they carry skel's mark;
-- the permission `Bash(skel *)` and the inbox hook in `~/.claude/settings.json`.
+- in `~/.claude/settings.json`: the permissions `Bash(skel code*)`, `Bash(skel describe*)` and
+  `Bash(skel doctor*)` (nothing else of skel is pre-approved; the old `Bash(skel *)` is removed), the
+  inbox hook, and a PreToolUse hook (`core/guard.mjs`) that lets the subagent `skel-gate` run only
+  `skel code --read` and `skel-runner` only `skel code` in Bash. Each hook command is quoted; with
+  `--local` it names the runtime relative to the project, so a committed `.claude/settings.json` works
+  in every clone.
 
 It does not edit `~/.claude/CLAUDE.md`. Projects opened afterwards need no restart; only sessions
 already open do. `skel code` and the hook find a project's config from the folder Claude Code runs
@@ -179,15 +188,28 @@ Coder, deny the Coder CLI in `~/.claude/settings.json` (skel does not add this f
 
 `skel code` still works: it runs `coder` from its own process, not through Claude Code's Bash tool.
 
-**Trade-off of a CLI instead of MCP:** a subagent's Bash cannot be limited per command. So the
-skel-gate keeping to `skel code --read` is a written rule in its prompt plus the `--read` flag,
-not a tool restriction as the read-only MCP server was.
+**A CLI instead of MCP:** agent frontmatter cannot limit Bash per command, so the installed
+PreToolUse hook does it: Claude Code names the subagent (`agent_type`) in the hook's input, and the
+guard denies any Bash command from `skel-gate` but one `skel code --read` call (heredoc with a quoted
+delimiter, `-e`, or `--types`), and from `skel-runner` but `skel code`.
+
+**Security keys.** `policy.sandbox`, `policy.ship`, `agents.*.runtime|cmd|env` and
+`projects.check|local|env_files` decide what runs on your machine and with what. They change only from
+your own terminal: `skel config set` / `skel local add` refuse them from a pipe, a script or a Claude Code
+session (where a prompt-injected model could turn the sandbox off). A project's `.skel/` comes with the
+repo, so its values for these keys count only once you trust exactly those values on this machine:
+`skel trust` shows them and records your yes (with a hash) in `~/.skel/machine.json`; an interactive
+`skel config set` of such a key records it too. Until then the machine's defaults apply and
+`skel doctor` names what is ignored.
 
 `skel init` writes `./.skel/{projects,agents,tracker,policy}.json` (tracker and policy from the
 install's `defaults/`) and `./.skel/prompts/`, and adds
 `@~/.claude/skel/rules/ORCHESTRATOR.md` to `./CLAUDE.md`. No code goes into the project.
 `/skel:setup` then walks you through the config. `skel uninstall` removes the install and keeps every
-project's `.skel/`.
+project's `.skel/`. It edits `settings.json` first, takes back the folder trust its agent scripts
+added to `~/.claude.json` (they record each entry), removes the files, then lists what it leaves on the
+machine (`~/.agents`, `~/agents`, the archive, `~/.skel/machine.json`, the Keychain item, the Docker
+image) and, in a terminal, offers to remove each.
 
 ## Configure
 
@@ -195,10 +217,10 @@ Settings live in four files (and an optional fifth) in the project's `.skel/` (`
 
 | File | What it holds |
 |---|---|
-| `projects.json` | which workspace and repo each project uses, and preview links |
-| `agents.json` | per role (skeleton, coder, tester, critic, gate, reviewer): runtime (`claude` or any CLI agent via `custom`), model, effort, on/off, extra prompt |
-| `tracker.json` | `linear`, `github` or `none`, and how pipeline steps map to tracker states |
-| `policy.json` | how far "go" ships (`pr` or `merge`), when status is posted, reply language and style, the agents' language, the sandbox (`auto`, `docker`, `deno`, `off`), check rule severities (`checks`), `codegraph` |
+| `projects.json` | which workspace and repo each project uses, preview links, `local` repos, `check` commands, and `env_files` (per workspace, the gitignored env files copied into each agent worktree; none by default) |
+| `agents.json` | per role (skeleton, coder, tester, critic, gate, reviewer): runtime (`claude` or any CLI agent via `custom`), model, effort, on/off, extra prompt, `env` (variable names a local agent may see beyond the base list: PATH, HOME, USER, LOGNAME, LANG, LC_*, TERM, SHELL, TMPDIR, CLAUDE_CONFIG_DIR; never `SKEL_LINEAR_API_KEY` or `CODER_*`) |
+| `tracker.json` | `linear`, `github` or `none`, how pipeline steps map to tracker states, and optionally `repos` / `teams` (the only repos or Linear teams skel reads or moves; GitHub defaults to `projects.json` repos) |
+| `policy.json` | how far "go" ships (`pr` or `merge`), when status is posted, reply language and style, the agents' language, the sandbox (`auto`, `docker`, `deno`, `off`), check rule severities (`checks`), `codegraph`, `maxAgents` (at once per workspace, default 5) |
 | `architecture.json` | optional, never written by `skel init`: the module map (`references/architecture.md`); `skel arch render --write` turns it into the repo's `spec/ARCHITECTURE.md` |
 
 - **Change a setting:** `skel config set <file>.<key> <value>`. It validates and refuses a bad value.
@@ -225,6 +247,33 @@ Settings live in four files (and an optional fifth) in the project's `.skel/` (`
   `~/.claude/CLAUDE.md` and MCP servers. Keep orchestrator-only rules in the project's CLAUDE.md, which
   is what `skel init` does.
 - **Task memory** (vector search over past tasks) was removed until its value is measured.
+
+## Limitations
+
+- **The local backend is not a sandbox.** Agents run as you: your Keychain, `~/.ssh` and files are
+  reachable. The environment allow-list and `env_files` narrow what they are handed, not what they can
+  read. Use Coder workspaces when that matters.
+- **`policy.sandbox off`** runs snippets in `node:vm` inside the `skel` process. No host object or
+  function is handed in (`orch` and `console` are built inside the context, one string-only bridge),
+  but it is the same process: not a boundary against V8 bugs, an endless loop, or memory. Prefer deno
+  or docker.
+- **The approvals are recorded, not proven.** `orch.approval` is the hard gate the code checks
+  (approve, ship, merge, drop refuse without it), but the orchestrator model is what calls it after your
+  yes. It stops a skipped step, not a model that lies about your answer; for that, keep autonomous mode
+  off and watch the thread.
+- **Long calls.** Every Coder or local command is cut at 15 minutes, and `orch.wait` returns after at
+  most 9 (call it again). A `check` whose project tests run longer than 15 minutes fails as a timeout;
+  move the slow suite out of `projects.json check.<ws>.test`.
+- **skel-check reads code with heuristics,** not a full parser per language: stubs, regions, imports
+  (one statement per line, by its grammar) and signatures are recognized by patterns. Unusual forms (two
+  imports on one line, decorators wrapping a stub, macros) are reported as changes or missed functions
+  rather than accepted. The contract runner shares a process with the code it checks, so the code
+  cannot forge the result line (a nonce it never sees tags it), but it can still interfere with the
+  checker in that process (prototype pollution); a Go implementation's `init()` runs before the runner
+  reads its nonce.
+- **Platforms:** macOS and Linux. Windows is not supported (bash, dtach, `security`). The scripts keep
+  to bash 3.2, macOS's own.
+- **`orch.threads`** lists Delta threads and works only where the Delta app is installed.
 
 Next:
 - built-in Codex and Gemini runtimes, and a Jira tracker;

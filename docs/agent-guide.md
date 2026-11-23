@@ -11,7 +11,8 @@ and config only: every pipeline step is an `orch` call inside `skel code`. The t
 - skel is installed once per machine: `skel install` puts the runtime in `~/.claude/skel/` (the orch
   API and sandbox in `core/`, agent scripts, rules, `workflows/`, `references/`, `templates/`, docs,
   examples), the commands, the agents `skel-critic`, `skel-gate` and `skel-runner`, the
-  `Bash(skel *)` permission and the inbox hook into `~/.claude`. `--local` does the same into
+  permissions `Bash(skel code*)`, `Bash(skel describe*)`, `Bash(skel doctor*)`, the inbox hook and the
+  Bash guard for `skel-gate` / `skel-runner` into `~/.claude`. `--local` does the same into
   `./.claude`, with the paths in the markdown rendered as `.claude/skel/…`. There is no MCP server.
   The installer asks where, the tracker, the sandbox, who writes the skeleton and codegraph (flags
   `--global|--local`, `--tracker`, `--sandbox`, `--skeleton agent|human`, `--codegraph yes|no`, `--yes`);
@@ -92,8 +93,9 @@ Coding agents also read `SKEL.md` at their repo's root when it exists.
   the repo beside `.skel/`, only after the user confirmed the map.
 - `skel local add <name> <path>`: develops that clone on this machine instead of Coder. It installs
   dtach and gh if missing, refreshes the agent scripts in `~/.claude/skel/bin`, and maps the
-  workspace in `.skel/projects.json`. Agents get worktrees in `~/agents/<id>`. Remove the
-  mapping with `skel local remove <name>`.
+  workspace in `.skel/projects.json`. Agents get worktrees in `~/agents/<workspace>/<id>`. Remove the
+  mapping with `skel local remove <name>`. Both change `projects.local`, a security key: the user runs
+  them in their own terminal; from Claude Code they are refused.
 - `skel sync`: re-renders the agent files after the prompts/ files change.
 - `skel tracker key`: Linear key into the macOS Keychain. It is interactive, so the user types the
   key. Never ask the user to paste a key into the chat.
