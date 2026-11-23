@@ -12,7 +12,7 @@ Set skel up with the user. Start by running `skel describe` and `skel doctor`, a
      - **Delta** (each agent gets its own thread with a Changes pane): the repo in the workspace needs `.delta/settings.json`, and Delta must be signed in inside the workspace. If `skel doctor` reports it not signed in, the user runs `coder ssh <ws> -t -- ~/.local/bin/delta auth login` (interactive; never do it for them). Without it no thread appears and the user sees nothing.
      - **Editor over SSH** (Zed, VS Code, Cursor; `orch.open` gives the link): needs `coder config-ssh` once. A committed skeleton shows no pending changes in an editor, so point the user at the spec/ files.
 2. **Projects.** Map each project to a workspace and repo (`projects.projects`, `projects.repos`). Propose the mapping from `coder list` and each workspace's git remote, and let the user confirm it.
-3. **Preview links.** For each workspace, ask for the preview URL pattern, for example `https://app-git-{branch_slug}-team.vercel.app` (`projects.preview_url`). Skip it when there is none.
+3. **Preview links.** For each workspace, ask for the preview URL pattern, on any preview host, for example `https://preview.example.com/{branch_slug}` or Vercel's `https://app-git-{branch_slug}-team.vercel.app`, with the variables `{id} {branch} {branch_slug} {pr}` (`projects.preview_url`). Skip it when there is none.
 4. **Tracker.** linear, github or none (`tracker.adapter`).
    - Linear: the user runs `skel tracker key` (interactive; never ask for the key in chat).
    - Check that the state names in `tracker.states` exist in the tracker; offer to rename them.

@@ -65,29 +65,40 @@ was made are in **[docs/method.md](docs/method.md)**.
 
 ## Install
 
+Like GSD: one install per machine into `~/.claude`, and each project holds only its config.
+
 ```bash
-cd your-orchestrator-folder          # any folder you will run Claude Code in
-npx skel install --dry-run           # see every step first
-npx skel install                     # into ./.claude (or --global for ~/.claude)
-skel config set projects.projects '{"Shop":"shop-web"}'
-skel config set projects.repos '{"shop-web":"your-org/shop"}'
-skel workspace setup shop-web        # once per Coder workspace
-skel doctor                          # every line should say ok
+# 1. the CLI: from a clone (`npm link`), or `npm i -g` from the package
+git clone <skel repo> && cd skel && npm link
+
+# 2. once per machine
+skel install --dry-run               # see every step first
+skel install                         # into ~/.claude (--local: into ./.claude, this folder only)
+
+# 3. per project, in its folder
+skel init                            # ./.skel/ config + one import line in ./CLAUDE.md
+claude                               # then run /skel:setup
 ```
 
-`skel install`:
-- copies the MCP server to `.skel/mcp` and builds the sandbox image;
-- writes the four config files;
-- renders the agents and adds the commands and the rules, imported from `./CLAUDE.md`;
-- registers both MCP servers and the inbox hook.
+`skel install` puts everything under `~/.claude` and touches no project:
+- the runtime in `~/.claude/skel/`: the MCP server (`mcp/`, its dependencies installed once), the
+  local agent scripts (`bin/`), `workspace/`, the rules, the docs and the config examples;
+- the sandbox image `orch-sandbox` (when Docker is there);
+- the commands in `~/.claude/commands/skel/` and the agents in `~/.claude/agents/`;
+- the MCP servers `skel` and `skel-read` (user scope) and the inbox hook in `~/.claude/settings.json`.
 
-With `--global` it does not edit your `~/.claude/CLAUDE.md`; it prints the one import line to add.
-Restart Claude Code in the folder, then run `/skel:task <issue id or description>`.
-`skel uninstall` removes it and keeps your config.
+It does not edit `~/.claude/CLAUDE.md`. Projects opened afterwards need no restart; only sessions
+already open do. The MCP server and the hook find a project's config from the folder Claude Code runs
+in (the nearest `.skel/`); outside a skel project the hook does nothing.
+
+`skel init` writes `./.skel/{projects,agents,tracker,policy}.json` and `./.skel/prompts/`, and adds
+`@~/.claude/skel/rules/ORCHESTRATOR.md` to `./CLAUDE.md`. No code goes into the project.
+`/skel:setup` then walks you through the config. `skel uninstall` removes the install and keeps every
+project's `.skel/`.
 
 ## Configure
 
-Settings live in four files in `SKEL_HOME` (`skel config path`):
+Settings live in four files in the project's `.skel/` (`skel config path`; `SKEL_HOME` overrides it):
 
 | File | What it holds |
 |---|---|
@@ -117,7 +128,7 @@ Settings live in four files in `SKEL_HOME` (`skel config path`):
 - **Trackers:** Linear, GitHub Issues and none.
 - **Known limit of local:** agents load your user-level Claude Code settings, including your
   `~/.claude/CLAUDE.md` and MCP servers. Keep orchestrator-only rules in the project's CLAUDE.md, which
-  is what `skel install` (local) does.
+  is what `skel init` does.
 
 Next:
 - built-in Codex and Gemini runtimes, and a Jira tracker;

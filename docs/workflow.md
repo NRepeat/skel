@@ -6,32 +6,39 @@ prompt, the skeleton, and shipping the PR.
 
 ## 1. One-time setup
 
-1. **Install** in the folder you will run the orchestrator from: `npx skel install`. See the README.
-2. **Map your projects** in `.skel/projects.json`, or with `skel config set`:
+1. **Install once per machine.** Get the CLI (`npm link` in a clone, or `npm i -g` from the package),
+   then run `skel install`. It goes into `~/.claude` and touches no project. See the README.
+2. **Per project:** run `skel init` in its folder (it writes `.skel/` and one import line in
+   `CLAUDE.md`, no code), open Claude Code there and run `/skel:setup`. The steps below are what
+   the setup walks you through.
+3. **Map your projects** in `.skel/projects.json`, or with `skel config set`:
    ```json
    {
      "projects":    { "Shop": { "storefront": "shop-storefront", "backend": "shop-backend" } },
      "repos":       { "shop-storefront": "your-org/storefront", "shop-backend": "your-org/backend" },
      "preview":     { "shop-storefront": "dev" },
-     "preview_url": { "shop-storefront": "https://storefront-git-{branch_slug}-team.vercel.app" }
+     "preview_url": { "shop-storefront": "https://preview.example.com/{branch_slug}" }
    }
    ```
    - A project maps to a workspace, or to `{repo label: workspace}` when it has several repos.
    - `preview` sets the base branch used when an issue has the `preview` label. `null` means agents
      must not start there.
-   - `preview_url` is the link the orchestrator hands you when a task is done.
-3. **Choose the tracker, agents and policy.**
+   - `preview_url` is the link the orchestrator hands you when a task is done. Any preview host
+     works: Vercel (`app-git-{branch_slug}-team.vercel.app`), Netlify, Cloudflare Pages or your own
+     stand. The variables are `{id}`, `{branch}`, `{branch_slug}` and `{pr}`.
+4. **Choose the tracker, agents and policy.**
    - Tracker: `skel config set tracker.adapter linear` (or `github`), then `skel tracker key` for Linear.
    - Models and effort per role go in `agents.json`. Any CLI agent works as a coder through
      `runtime: custom` and `cmd: "my-agent --prompt-file {prompt_file}"`.
    - How far "go" ships, the status rhythm and the reply language go in `policy.json`.
    - You can also tell the orchestrator in words with `/skel:config`.
-4. **Prepare each workspace once.** It needs a clone of its repo in `~`, Claude Code and `gh` (both
-   logged in). Then run `skel workspace setup <workspace>`.
-5. **Optional: task memory.** It lives in a workspace named `orchestrator` (override with
+5. **Prepare each workspace once.** A Coder workspace needs a clone of its repo in `~`, Claude Code
+   and `gh` (both logged in); then run `skel workspace setup <workspace>`. A repo on this machine:
+   `skel local add <name> <path>` (installs dtach and gh if missing).
+6. **Optional: task memory.** It lives in a workspace named `orchestrator` (override with
    `ORCH_MEMORY_WORKSPACE`) and needs `fastembed` and `sqlite-vec`. Without it the orchestrator
    skips the "similar past tasks" step.
-6. Run `skel doctor`. Every line should say ok.
+7. Run `skel doctor`. Every line should say ok.
 
 ## 2. A task, step by step
 

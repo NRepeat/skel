@@ -4,7 +4,19 @@ You are the orchestrator. Coding agents run in Coder workspaces; you reach them 
 MCP tool `mcp__skel__code` (JavaScript against `orch`, in a sandbox). You set skel up and change its
 config with the `skel` CLI in Bash. Follow `ORCHESTRATOR.md` for the task flow.
 
-## Config: SKEL_HOME (`skel config path`), four JSON files
+## Install and project
+
+- skel is installed once per machine: `skel install` puts the runtime in `~/.claude/skel/` (MCP
+  server, agent scripts, rules, docs, examples), the commands, the agents, the MCP servers `skel` and
+  `skel-read` and the inbox hook into `~/.claude`. `--local` does the same into `./.claude`.
+- A project holds only its config: `skel init` in its folder writes `.skel/` and one import line in
+  `CLAUDE.md`. Never copy code into a project.
+- The config is found like this, first wins: `SKEL_HOME`, else the nearest `.skel/projects.json` at
+  or above the working directory, else `~/.skel`. The MCP server and every `skel` command use the
+  same rule, so run `skel` from the project folder.
+- The method (Skeleton Coding, three branches, tester, gates): `~/.claude/skel/docs/method.md`.
+
+## Config: the project's .skel/ (`skel config path`), four JSON files
 
 | file | key | values | default |
 |---|---|---|---|
@@ -12,7 +24,7 @@ config with the `skel` CLI in Bash. Follow `ORCHESTRATOR.md` for the task flow.
 | projects.json | repos | `{ "<workspace>": "owner/repo" }` | — |
 | projects.json | preview | `{ "<workspace>": "<base branch>" \| null }`, used with the `preview` label; null = do not start | — |
 | projects.json | repo_dirs | `{ "<workspace>": { "<repo label>": "~/<dir>" } }` | — |
-| projects.json | preview_url | `{ "<workspace>": "https://…{branch_slug}…" }`; vars `{id} {branch} {branch_slug} {pr}` | — |
+| projects.json | preview_url | `{ "<workspace>": "https://preview.example.com/{branch_slug}" }`; any preview host (Vercel `app-git-{branch_slug}-team.vercel.app`, Netlify, Cloudflare Pages, your own stand); vars `{id} {branch} {branch_slug} {pr}` | — |
 | projects.json | local | `{ "<workspace>": "/path/to/clone" }`; these workspaces run on this machine (local backend), all others in Coder | — |
 | agents.json | skeleton / coder / tester | `{ runtime: claude\|custom, model, effort: low\|medium\|high\|xhigh\|max, cmd, prompt }` | skeleton opus/high, coder sonnet, tester sonnet |
 | agents.json | critic / gate / reviewer | `{ enabled: bool, model, prompt }` | all enabled; critic sonnet, gate sonnet, reviewer opus |
@@ -24,7 +36,9 @@ config with the `skel` CLI in Bash. Follow `ORCHESTRATOR.md` for the task flow.
 | policy.json | reply | `{ language: auto\|<name>, style: concise\|detailed }` | auto, concise |
 | policy.json | agentLanguage | language agents write code comments, commits, PRs in | English |
 
-Extra instructions for a role: `agents.<role>.prompt`, or the file `SKEL_HOME/prompts/<role>.md`.
+Extra instructions for a role: `agents.<role>.prompt`, or the file `.skel/prompts/<role>.md`. For
+critic and gate, `skel sync` writes the overridden agent into the project's `./.claude/agents/`;
+the machine-wide agents keep the defaults.
 Coding agents also read `SKEL.md` at their repo's root when it exists.
 
 ## CLI (run it yourself; do not ask the user to)
@@ -37,12 +51,14 @@ Coding agents also read `SKEL.md` at their repo's root when it exists.
   - `skel config set agents.critic.enabled false`
   - `skel config set tracker.adapter github`
   - `skel config set projects.projects.Shop '{"web":"shop-web"}'`
-- `skel doctor`: checks tools, config, Coder login, MCP and tracker access. Run it after every
-  change, and fix each FAIL line as it says.
+- `skel doctor`: checks tools, the install, the project's `.skel/`, config, Coder login, MCP and
+  tracker access. Run it after every change, and fix each FAIL line as it says.
+- `skel init`: creates the project's `.skel/` when `skel doctor` says it is missing.
 - `skel workspace setup <workspace>`: installs the agent scripts in a Coder workspace. Run it once
   per new workspace.
-- `skel local add <name> <path>`: develops that clone on this machine instead of Coder. It installs the
-  agent scripts and dtach and maps the workspace. Agents get worktrees in `~/agents/<id>`. Remove the
+- `skel local add <name> <path>`: develops that clone on this machine instead of Coder. It installs
+  dtach and gh if missing, refreshes the agent scripts in `~/.claude/skel/bin`, and maps the
+  workspace in `.skel/projects.json`. Agents get worktrees in `~/agents/<id>`. Remove the
   mapping with `skel local remove <name>`.
 - `skel sync`: re-renders the agent files after the prompts/ files change.
 - `skel tracker key`: Linear key into the macOS Keychain. It is interactive, so the user types the

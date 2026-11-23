@@ -1,5 +1,5 @@
 {
-  "_note": "Your tracker's projects -> Coder workspaces -> repos. `skel init` copies this to ~/.skel/ (or ./.skel/); edit it there or with `skel config set projects.<path> <value>`.",
+  "_note": "Your tracker's projects -> workspaces -> repos. `skel init` copies this to the project's ./.skel/; edit it there or with `skel config set projects.<path> <value>`. preview_url is any preview host: Vercel (app-git-{branch_slug}-team.vercel.app), Netlify, Cloudflare Pages or your own stand; vars {id} {branch} {branch_slug} {pr}.",
   "projects": {
     "Demo": "demo-app",
     "Shop": {
@@ -26,6 +26,6 @@
     }
   },
   "preview_url": {
-    "shop-storefront": "https://storefront-git-{branch_slug}-your-team.vercel.app"
+    "shop-storefront": "https://preview.example.com/{branch_slug}"
   }
 }

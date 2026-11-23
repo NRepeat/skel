@@ -14,7 +14,9 @@ skel lacks, say so plainly and offer what exists. If skel is not configured yet,
 
 ## Setup and config
 
-Read `skel describe` once per session: it lists the config, the CLI and the invariants. Use
+Read `skel describe` once per session: it lists the config, the CLI and the invariants. Read
+`~/.claude/skel/docs/method.md` once per session too: the method (Skeleton Coding, the three
+branches, the tester, the gates) that every step below follows. Use
 `orch.config()` for the current values. Change settings with `skel config set` in Bash, and run
 `skel doctor` when something fails. Never ask the user to edit a file or run a command you can run.
 

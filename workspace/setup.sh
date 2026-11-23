@@ -2,7 +2,8 @@
 # Installs the agent scripts that orch calls (agent-run / ship / clean / review / feedback / gc / status
 # / ls / attach) and their dependencies.
 #   Coder workspace (Debian/Ubuntu): `skel workspace setup <workspace>` runs this with the default prefix.
-#   This machine (local backend):    `skel local add` runs it with SKEL_PREFIX=<SKEL_HOME>/bin, no sudo.
+#   This machine (local backend):    `skel install` runs it with SKEL_PREFIX=~/.claude/skel/bin and
+#                                    SKEL_NO_DEPS=1 (scripts only); `skel local add` runs it again with deps.
 # Needs: git, python3, Claude Code (`claude`, logged in), `gh` (logged in, for PRs).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -10,12 +11,13 @@ prefix=${SKEL_PREFIX:-/usr/local/bin}
 mkdir -p "$prefix" 2>/dev/null || true
 sudo=sudo; [[ -w $prefix ]] && sudo=
 
-if ! command -v dtach >/dev/null; then
+if [[ -n ${SKEL_NO_DEPS:-} ]]; then :
+elif ! command -v dtach >/dev/null; then
   if command -v brew >/dev/null; then brew install dtach >/dev/null
   elif command -v apt-get >/dev/null; then sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dtach >/dev/null
   else echo "install dtach (it keeps agent sessions alive) and re-run" >&2; exit 1; fi
 fi
-if ! command -v gh >/dev/null; then
+if [[ -z ${SKEL_NO_DEPS:-} ]] && ! command -v gh >/dev/null; then
   if command -v brew >/dev/null; then brew install gh >/dev/null
   elif command -v apt-get >/dev/null; then sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh >/dev/null
   fi
