@@ -478,8 +478,8 @@ for (const [mode, skip] of MODES.slice(0, 2)) for (const [what, code] of [
 const CLI = new URL('../bin/skel.mjs', import.meta.url).pathname
 const PKG_ROOT = new URL('..', import.meta.url).pathname
 
-test('install from a global npm path (inside node_modules) copies core/; allows only skel code/describe/doctor; guard hook (F1a, F3, F7)', async () => {
-  const { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync } = await import('node:fs')
+test('install from a global npm path (inside node_modules) copies core/; allows only skel code/describe/doctor; hooks come from the plugin (F1a, F3, F7)', async () => {
+  const { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } = await import('node:fs')
   const { join, relative } = await import('node:path')
   const { tmpdir } = await import('node:os')
   const { spawnSync } = await import('node:child_process')
@@ -487,16 +487,24 @@ test('install from a global npm path (inside node_modules) copies core/; allows 
   const pkg = join(t, 'lib', 'node_modules', 'skel')
   cpSync(PKG_ROOT, pkg, { recursive: true, filter: (p) => !/^(\.git|core\/node_modules|tools\/node_modules)(\/|$)/.test(relative(PKG_ROOT, p)) })
   const proj = join(t, 'proj'); mkdirSync(proj)
-  const env = { ...process.env, HOME: join(t, 'home') }
+  // A stand-in `claude` that records its arguments: install registers the plugin through it.
+  const fake = join(t, 'fakebin'); mkdirSync(fake)
+  writeFileSync(join(fake, 'claude'), `#!/bin/sh\necho "$@" >> ${JSON.stringify(join(t, 'claude.log'))}\n`); chmodSync(join(fake, 'claude'), 0o755)
+  const env = { ...process.env, HOME: join(t, 'home'), PATH: `${fake}:${process.env.PATH}` }
   delete env.CLAUDECODE
+  // An earlier version's hooks in settings.json: install removes them.
+  mkdirSync(join(proj, '.claude')); writeFileSync(join(proj, '.claude', 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node .claude/skel/core/guard.mjs' }] }], UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node .claude/skel/core/inbox.ts hook' }] }] } }))
   const r = spawnSync('node', [join(pkg, 'bin', 'skel.mjs'), 'install', '--local', '--yes', '--sandbox', 'deno', '--codegraph', 'no', '--tracker', 'none', '--skeleton', 'agent'], { cwd: proj, env, encoding: 'utf8', input: '' })
   assert.equal(r.status, 0, r.stderr + r.stdout)
   for (const f of ['api.ts', 'sandbox-run.ts', 'guard.mjs', 'inbox.ts']) assert.ok(existsSync(join(proj, '.claude', 'skel', 'core', f)), f)
   assert.ok(!existsSync(join(proj, '.claude', 'skel', 'core', 'check.test.ts')))
   const s = JSON.parse(readFileSync(join(proj, '.claude', 'settings.json'), 'utf8'))
   assert.deepEqual(s.permissions.allow, ['Bash(skel code*)', 'Bash(skel describe*)', 'Bash(skel doctor*)'])
-  assert.equal(s.hooks.PreToolUse[0].hooks[0].command, 'node .claude/skel/core/guard.mjs')
-  assert.equal(s.hooks.UserPromptSubmit[0].hooks[0].command.endsWith('.claude/skel/core/inbox.ts hook'), true)
+  assert.equal(s.hooks, undefined)
+  const plugin = readFileSync(join(t, 'claude.log'), 'utf8').trim().split('\n').filter((l) => l.startsWith('plugin '))
+  assert.deepEqual(plugin, [`plugin marketplace add ${realpathSync(pkg)} --scope project`, 'plugin install skel@skel --scope project'])
+  const hooks = JSON.parse(readFileSync(join(pkg, 'hooks', 'hooks.json'), 'utf8')).hooks
+  assert.ok(hooks.PreToolUse.some((h: any) => h.matcher === 'Bash' && h.hooks[0].command.endsWith('core/guard.mjs"')))
 })
 
 test('security keys change only from a terminal: config set and local add refuse a pipe or a Claude Code session (F1b)', async () => {

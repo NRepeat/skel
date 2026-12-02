@@ -1,0 +1,11 @@
+{
+  "name": "skel",
+  "owner": { "name": "skel" },
+  "plugins": [
+    {
+      "name": "skel",
+      "source": "./",
+      "description": "Skeleton-first coding pipeline for Claude Code: hooks that trace and control the model, quality gates, skeleton / tester / coder agents"
+    }
+  ]
+}

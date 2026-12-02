@@ -19,6 +19,7 @@
 //   skel tracker key                                  store the Linear API key in the macOS Keychain
 //   skel trust                                        review and trust this project's security values (your terminal only)
 //   skel describe  [--full] [--json]                  BRIEF.md, the one-page system an agent reads; --full: the long guide
+//   skel trace     [<session>] [--otlp <url>]         the model's trace of a session (default: latest) from .skel/trace; --otlp: send it
 import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -326,19 +327,18 @@ async function install() {
   step(`slash commands /${NAME}:* -> ${claudeDir}/commands/${NAME} (they load ${AT}workflows/)`, () => copyRendered(join(PKG, 'commands', NAME), join(claudeDir, 'commands', NAME)))
   dropOldAgents(join(claudeDir, 'agents'))
   sync({ project: false })
-  // Hook commands: each word quoted; a local install names the runtime relative to the project (hooks run
-  // there), so the committed .claude/settings.json works in every clone.
-  const at = (...p) => isLocal ? join('.claude', NAME, ...p) : join(R, ...p)
-  const hook = ['node', ...nodeFlags, at('core', 'inbox.ts'), 'hook'].map(shq).join(' ')
-  const guard = ['node', at('core', 'guard.mjs')].map(shq).join(' ')
-  step(`${claudeDir}/settings.json: allow ${ALLOW.join(', ')}; inbox hook \`${hook}\`; Bash guard for skel-gate / skel-runner \`${guard}\``, () => {
+  // The hooks (trace, inbox, Bash guard) live in the plugin's hooks/hooks.json now; settings.json keeps only
+  // the permissions, and loses the hook entries earlier versions wrote there.
+  step(`${claudeDir}/settings.json: allow ${ALLOW.join(', ')}; remove the hooks earlier versions wrote there`, () => {
     const s = join(claudeDir, 'settings.json'), c = scrubLegacy(readJson(s, {}))
     const allow = (c.permissions ??= {}).allow ??= []
     for (const t of ALLOW) if (!allow.includes(t)) allow.push(t)
-    c.hooks ??= {}
-    c.hooks.UserPromptSubmit = (c.hooks.UserPromptSubmit ?? []).filter((h) => !isInbox(h)).concat([{ hooks: [{ type: 'command', command: hook, timeout: 30 }] }])
-    c.hooks.PreToolUse = (c.hooks.PreToolUse ?? []).filter((h) => !isGuard(h)).concat([{ matcher: 'Bash', hooks: [{ type: 'command', command: guard, timeout: 10 }] }])
+    dropHooks(c)
     writeJson(s, c)
+  })
+  step(`Claude Code plugin ${NAME}@${NAME} from ${PKG} (scope ${scope}): hooks trace, inbox and the Bash guard`, () => {
+    sh('claude', ['plugin', 'marketplace', 'add', PKG, '--scope', scope])
+    sh('claude', ['plugin', 'install', `${NAME}@${NAME}`, '--scope', scope])
   })
   if (a.linearKey) step('Linear API key -> macOS Keychain (`skel tracker key`)', () => tracker())
   console.log(isLocal
@@ -354,6 +354,13 @@ function dropLegacyMcp() {
     for (const n of left) spawnSync('claude', ['mcp', 'remove', n, '-s', scope], { stdio: 'ignore' })
   })
 }
+/** Drop the hook entries earlier versions put into settings.json; the plugin carries them now. */
+function dropHooks(c) {
+  if (c.hooks?.UserPromptSubmit) c.hooks.UserPromptSubmit = c.hooks.UserPromptSubmit.filter((h) => !isInbox(h))
+  if (c.hooks?.PreToolUse) c.hooks.PreToolUse = c.hooks.PreToolUse.filter((h) => !isGuard(h))
+  for (const k of ['UserPromptSubmit', 'PreToolUse']) if (c.hooks?.[k]?.length === 0) delete c.hooks[k]
+  if (c.hooks && !Object.keys(c.hooks).length) delete c.hooks
+}
 /** A settings object without the MCP entries earlier versions added. */
 function scrubLegacy(c) {
   if (c.permissions?.allow) c.permissions.allow = c.permissions.allow.filter((t) => !LEGACY_ALLOW.includes(t))
@@ -364,14 +371,16 @@ function scrubLegacy(c) {
 
 async function uninstall() {
   dropLegacyMcp()
+  if (have('claude')) step(`uninstall the Claude Code plugin ${NAME}@${NAME} and its marketplace (scope ${scope})`, () => {
+    spawnSync('claude', ['plugin', 'uninstall', `${NAME}@${NAME}`, '--scope', scope], { stdio: 'inherit' })
+    spawnSync('claude', ['plugin', 'marketplace', 'remove', NAME], { stdio: 'inherit' })
+  })
   // Settings first: a hook or a permission that outlives its files breaks every prompt; files without them are inert.
   step(`remove the permissions and the hooks from ${claudeDir}/settings.json`, () => {
     const s = join(claudeDir, 'settings.json'), c = readJson(s, null)
     if (!c) return
     scrubLegacy(c)
-    if (c.hooks?.UserPromptSubmit) c.hooks.UserPromptSubmit = c.hooks.UserPromptSubmit.filter((h) => !isInbox(h))
-    if (c.hooks?.PreToolUse) c.hooks.PreToolUse = c.hooks.PreToolUse.filter((h) => !isGuard(h))
-    for (const k of ['UserPromptSubmit', 'PreToolUse']) if (c.hooks?.[k]?.length === 0) delete c.hooks[k]
+    dropHooks(c)
     if (c.permissions?.allow) c.permissions.allow = c.permissions.allow.filter((t) => !ALLOW.includes(t))
     writeJson(s, c)
   })
@@ -595,7 +604,12 @@ function code() {
   process.exit(r.status ?? 1)
 }
 
-const commands = { install, uninstall, init, config, sync, doctor, code, workspace, local: localCmd, tracker, describe, arch: archCmd, trust }
+/** The hooks' trace (core/trace.mjs), read from this project's .skel/trace. */
+async function trace() {
+  await (await import(join(PKG, 'core', 'trace.mjs'))).cli(rest)
+}
+
+const commands = { install, uninstall, init, config, sync, doctor, code, workspace, local: localCmd, tracker, describe, arch: archCmd, trust, trace }
 if (!commands[cmd]) {
   console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//   ')).map((l) => l.slice(5)).join('\n'))
   process.exit(cmd === 'help' ? 0 : 1)

@@ -1,0 +1,6 @@
+{
+  "name": "skel",
+  "version": "0.1.0",
+  "description": "Skeleton-first coding pipeline for Claude Code: hooks that trace and control the model, quality gates, skeleton / tester / coder agents",
+  "license": "Apache-2.0"
+}

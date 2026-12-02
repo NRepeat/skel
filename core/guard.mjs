@@ -25,7 +25,8 @@ export function isDoor(command, readOnly) {
 if (process.argv[1]?.endsWith('guard.mjs')) {
   let input = {}
   try { input = JSON.parse(readFileSync(0, 'utf8') || '{}') } catch { process.exit(0) }
-  const rule = RULES[input.agent_type]
+  // The plugin's own copy of an agent is named `skel:<agent>`; the installed one `<agent>`. Both are held.
+  const rule = RULES[String(input.agent_type ?? '').replace(/^skel:/, '')]
   if (!rule || input.tool_name !== 'Bash') process.exit(0)
   if (isDoor(input.tool_input?.command, rule.read)) process.exit(0)
   const door = rule.read ? '`skel code --read`' : '`skel code`'
