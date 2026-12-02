@@ -131,7 +131,7 @@ test('lessons are injected: a rework gets the rules its agent already broke, a n
       writeFileSync(join(d, 'tasks', task, 'gates.jsonl'), RECORDS.filter((r) => r.task === task).map((r) => JSON.stringify(r)).join('\n') + '\n')
     }
     const sk = await reworkText('A-1-skeleton', 'split parseOrder')
-    assert.match(sk, /^# Rework requested\n\nsplit parseOrder\n\n## You already broke these rules in this task\n/)
+    assert.match(sk, /<situation>\n# Rework requested\n\n<notes>\nsplit parseOrder\n<\/notes>\n\n## You already broke these rules in this task\n/)
     assert.match(sk, /- F-params failed 2 times on src\/order\.ts:parseOrder \(skeleton check\)/)
     assert.doesNotMatch(sk, /code gate/, 'only the skeleton\'s own failures')
     assert.match(sk, /never copy these lines into summary\.md, public\.md, commit messages or the PR/)
@@ -144,7 +144,7 @@ test('lessons are injected: a rework gets the rules its agent already broke, a n
     // Wired into run(): whatever starts the agent (skeleton, approve, part, tests) goes through it.
     assert.equal(await skel.run({ workspace: 'fx', id: 'A-1-tests', task: 'write the tests', role: 'tester' }), 'started')
     const sent = readFileSync(join(process.env.HOME!, 'agent-task.txt'), 'utf8')
-    assert.match(sent, /^write the tests\n[\s\S]*## What this task tripped on so far\n[\s\S]*F-params failed 2 times[\s\S]*## Questions and access/)
+    assert.match(sent, /<task>\nwrite the tests\n<\/task>\n[\s\S]*## What this task tripped on so far\n[\s\S]*F-params failed 2 times[\s\S]*<question>\nQuestions and access/)
     rmTasks(d)
     assert.equal(await startLessons('A-1'), '', 'no records anywhere: nothing added')
   } finally { process.env.PATH = PATH; delete process.env.SKEL_HOME }

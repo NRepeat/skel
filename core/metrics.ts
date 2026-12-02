@@ -23,7 +23,7 @@ export type Rec = {
 
 /** The rule ids a note names: F-*, P-* and A1–A8. */
 export function ruleIds(text: string | undefined): string[] {
-  return [...new Set(text?.match(/\b(?:[FP]-[a-z][a-z0-9]*|A[1-8])\b/g) ?? [])]
+  return [...new Set(text?.match(/\b(?:[FP]-[a-z][a-z0-9]*(?:-[a-z0-9]+)*|A[1-8])\b/g) ?? [])]
 }
 
 const ARCH: Record<string, string> = {

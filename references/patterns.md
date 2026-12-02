@@ -178,6 +178,36 @@ Lazy creation and caching of one expensive object → proxy (above), or a memois
 | P-known | unknown pattern tag | contract text: `pattern: <x>` where x is not one of this file's headings | ≥ 1 | error |
 | P-variants | strategy/state with too few variants | `pattern: strategy` or `state` on a type with fewer implementations in `spec/` | < 3 strategy, < 3 state | warn |
 
+The same rules as the prompts carry them, with an example each (format: functions.md):
+
+P-named [check] — a name shaped like a pattern (`*Factory`, `*Adapter`, …) without a tag → name the
+  pattern on the contract line, or rename.
+<example rule="P-named">
+<bad lang="ts">export declare class PriceAdapter { price(order: Order): Money }</bad>
+<good lang="ts">/** pattern: adapter */
+export declare class PriceAdapter { price(order: Order): Money }</good>
+<rationale>A tag makes the choice visible, so the gate can ask whether its "use when" holds.</rationale>
+</example>
+P-known [check] — `pattern: <x>` where x is not a pattern of patterns.md → one of its headings,
+  or no tag.
+<example rule="P-known">
+<bad lang="ts">/** pattern: registry */
+export declare class Rates { rateOf(carrier: Carrier): Money }</bad>
+<good lang="ts">/** pattern: facade */
+export declare class Rates { rateOf(carrier: Carrier): Money }</good>
+<rationale>A name nobody defined cannot be checked against its "use when".</rationale>
+</example>
+P-variants [check] — `pattern: strategy` or `state` with fewer than 3 implementations → a function, or a
+  switch over a closed type.
+<example rule="P-variants">
+<bad lang="ts">/** pattern: strategy */
+export interface Discount { off(order: Order): Money }
+export declare class Seasonal implements Discount { off(order: Order): Money }
+export declare class Loyal implements Discount { off(order: Order): Money }</bad>
+<good lang="ts">export function discount(kind: DiscountKind, order: Order): Money</good>
+<rationale>For two variants a switch is shorter and shows both at once.</rationale>
+</example>
+
 ## Not used for skeletons
 
 - singleton — global instance hides a dependency and breaks test isolation; create one instance at
