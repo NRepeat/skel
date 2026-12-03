@@ -6,7 +6,7 @@
 //   skel install   [--global|--local] [--tracker none|linear|github] [--sandbox auto|deno|off] [--skeleton agent|human] [--codegraph yes|no] [--yes] [--dry-run] [--force]
 //                                                    once per machine into ~/.claude (--local: ./.claude); asks on a TTY
 //   skel uninstall [--local]                          remove the install; every project's .skel stays
-//   skel init                                         in a project: ./.skel config + one import in ./CLAUDE.md
+//   skel init                                         in a project: ./.skel config + one import in ./CLAUDE.md (CLAUDE.local.md when CLAUDE.md is in git)
 //   skel config    list | path | get <file>.<key> | set <file>.<key> <value> | set <file> '<json object>'
 //                                                    files: projects agents tracker policy architecture (optional)
 //   skel arch render [--write]                        spec/ARCHITECTURE.md from .skel/architecture.json (--write: into the repo)
@@ -147,9 +147,20 @@ function init() {
   }
   const prompts = join(dir, 'prompts')
   if (!existsSync(prompts)) step(`create ${prompts}/ (optional <role>.md files add instructions to a role)`, () => mkdirSync(prompts, { recursive: true }))
-  const md = resolve('CLAUDE.md'), line = `@${AT}rules/ORCHESTRATOR.md`
-  const cur = existsSync(md) ? readFileSync(md, 'utf8') : ''
-  if (!cur.includes(line)) step(`import the rules from ./CLAUDE.md (${line})`, () => writeFileSync(md, (cur ? cur.trimEnd() + '\n\n' : '') + line + '\n'))
+  // A CLAUDE.md in git is the team's: the import goes into CLAUDE.local.md, kept out of git, so nothing of skel
+  // shows in the repo's diff.
+  const line = `@${AT}rules/ORCHESTRATOR.md`, git = (...a) => spawnSync('git', a, { stdio: 'ignore' }).status === 0
+  const read = (f) => existsSync(resolve(f)) ? readFileSync(resolve(f), 'utf8') : ''
+  const local = git('ls-files', '--error-unmatch', 'CLAUDE.md')
+  const name = local ? 'CLAUDE.local.md' : 'CLAUDE.md', md = resolve(name), cur = read(name)
+  if (!read('CLAUDE.md').includes(line) && !read('CLAUDE.local.md').includes(line))
+    step(`import the rules from ./${name} (${line})`, () => writeFileSync(md, (cur ? cur.trimEnd() + '\n\n' : '') + line + '\n'))
+  if (local && !git('check-ignore', '-q', 'CLAUDE.local.md')) step('keep CLAUDE.local.md out of git (.git/info/exclude)', () => {
+    const r = spawnSync('git', ['rev-parse', '--git-path', 'info/exclude'], { encoding: 'utf8' })
+    const ex = resolve(r.stdout.trim())
+    mkdirSync(dirname(ex), { recursive: true })
+    writeFileSync(ex, (existsSync(ex) ? readFileSync(ex, 'utf8').trimEnd() + '\n' : '') + 'CLAUDE.local.md\n')
+  })
   console.log(`\nNext: open Claude Code here and run /${NAME}:setup.`)
 }
 

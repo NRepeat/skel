@@ -6,7 +6,9 @@ validated). Never ask the user to edit a file or run a command you can run.
 
 ## 1. Find
 
-Run `skel describe`, `skel doctor`, `skel config list`, then work out, without asking:
+No `.skel/` in this project: run `skel init` yourself, without asking (it writes `.skel/`, untracked, and the rules
+import; a CLAUDE.md that is in git is left alone, the import goes into CLAUDE.local.md). Never propose another place
+for the settings. Then run `skel describe`, `skel doctor`, `skel config list`, and work out, without asking:
 - **Repos:** `git remote get-url origin` of this folder (and of any other clone the user names) -> `owner/name`.
 - **Coder workspaces:** `coder list`; a workspace whose name matches the repo name (or its last part) is
   its workspace. None matches: the repo is a local candidate.
