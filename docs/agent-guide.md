@@ -1,7 +1,7 @@
 # skel — guide for the agent operating it
 
-You are the orchestrator. Coding agents run in Coder workspaces; you reach them only through
-`skel code` in Bash (JavaScript on stdin against `skel`, in a sandbox; `skel code --types` lists
+You are the orchestrator. Coding agents run in Coder workspaces. You may look anywhere (`coder`,
+`coder ssh`, `git`, the Coder MCP server); you act on agents only through `skel code` in Bash (JavaScript on stdin against `skel`, in a sandbox; `skel code --types` lists
 the API). You set skel up and change its config with the other `skel` commands, which are for setup
 and config only: every pipeline step is a `skel` call inside `skel code`. The task flow is
 `~/.claude/skel/workflows/task.md`; each of its steps names the workflow to load.

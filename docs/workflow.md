@@ -11,6 +11,7 @@ prompt, the skeleton, and shipping the PR.
 2. **Per project:** run `skel init` in its folder (it writes `.skel/` and one import line in
    `CLAUDE.md`, no code), open Claude Code there and run `/skel:setup`. The setup finds the steps below
    from git, Coder and the tracker, shows what it will set, and asks only where agents write code.
+   Coder's MCP server is used to find workspaces when it is connected; the `coder` CLI otherwise.
 3. **Map your projects** in `.skel/projects.json`, or with `skel config set`:
    ```json
    {

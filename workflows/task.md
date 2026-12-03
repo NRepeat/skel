@@ -6,8 +6,8 @@ at the user's yes points (`~/.claude/skel/references/policy.md`) unless autonomo
 **How to run a snippet.** Every `js` block below is the body of an async function for `skel code`.
 Run it in Bash as `skel code <<'EOF'` … `EOF`; give a call that waits `timeout: 600000`. Replace the
 `'<ID>'`-style constants at the top; keep the rest. `skel code --types` lists the whole API. If `skel`
-is missing or `skel doctor` fails on the install, stop and ask the user to run `skel install`. Never
-call `coder`, `ssh`, `git` or api.ts directly.
+is missing or `skel doctor` fails on the install, stop and ask the user to run `skel install`. You
+may look anywhere (`coder`, `ssh`, `git`, the Coder MCP server); act on agents only through `skel code`.
 
 **Tracker.** Every `skel.setState` in the snippets is guarded with
 `if (cfg.tracker.adapter !== 'none')`: with no tracker, tasks come as plain text and have no state

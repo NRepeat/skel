@@ -191,11 +191,17 @@ no longer reads those. Store the credentials again as `skel-coder-url` / `skel-c
 `~/.config/skel/url`, `token`); `skel doctor` says so when only the old ones exist, and
 `skel uninstall` lists an old `orch-sandbox` image without removing it.
 
-**Optional: keep the orchestrator off Coder.** To make `skel code` the only way the session reaches
+**Coder MCP (optional).** With Coder's own MCP server connected (`claude mcp add --scope user coder -- coder exp mcp server`), the
+orchestrator can list and look into workspaces with its tools (`coder_list_workspaces`,
+`coder_workspace_read_file`, …); `/skel:setup` uses it to find your workspaces. Without it, the `coder` CLI
+does the same. It runs under your Coder login. Agents are still started, reworked and shipped through
+`skel code`, which does not use this server.
+
+**Optional: keep the orchestrator off Coder.** By default the orchestrator may look anywhere. To make `skel code` the only way the session reaches
 Coder, deny the Coder CLI in `~/.claude/settings.json` (skel does not add this for you):
 
 ```json
-{ "permissions": { "deny": ["Bash(coder *)"] } }
+{ "permissions": { "deny": ["Bash(coder *)", "mcp__coder"] } }
 ```
 
 `skel code` still works: it runs `coder` from its own process, not through Claude Code's Bash tool.

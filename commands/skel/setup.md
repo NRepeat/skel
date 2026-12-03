@@ -1,6 +1,6 @@
 ---
 description: Setup — find the config from git, Coder and the tracker, ask only where agents write code
-allowed-tools: Bash(skel code*), Bash(skel describe*), Bash(skel doctor*), Bash(skel config *), Bash(skel init*), Bash(skel arch render*), Bash(coder list*), Bash(skel workspace setup*), Bash(git remote*), Read
+allowed-tools: Bash(skel code*), Bash(skel describe*), Bash(skel doctor*), Bash(skel config *), Bash(skel init*), Bash(skel arch render*), Bash(coder list*), mcp__coder__coder_list_workspaces, Bash(skel workspace setup*), Bash(git remote*), Read
 ---
 
 <objective>

@@ -25,9 +25,10 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 - Backend: `local` (worktrees in `~/agents/<workspace>/<id>` on this machine; NOT isolated from the user's account: Keychain, ~/.ssh, files) or Coder (`coder ssh`). Mixed allowed.
 
 ## One door
-- Reach agents ONLY via `skel code`: JS on stdin, runs in a sandbox, only `skel` visible.
+- Act on agents ONLY via `skel code`: JS on stdin, runs in a sandbox, only `skel` visible.
 - `skel code --types`: the full API. `skel code --read`: read-only (for the gate).
-- Never call `coder`, `api.ts`, git in agent worktrees, or the tracker directly.
+- Looking is free: `coder` / `coder ssh`, git, the Coder MCP server (`coder_list_workspaces`, …). Never start agents, change their files or set the tracker state around `skel code`.
+- `skel-gate` and `skel-runner` stay limited to `skel code` (Bash guard).
 - Example: `echo 'return await skel.summary({workspace:"w", id:"A-1"})' | skel code`
 - Chain many calls in one script. `wait` blocks max 9 min per call. Call it again.
 

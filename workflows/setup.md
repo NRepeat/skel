@@ -4,9 +4,8 @@ Set skel up for this project. Find every value you can yourself; the user decide
 code, and runs `skel trust` in their own terminal. Config goes through the CLI (`skel config set`,
 validated). Never ask the user to edit a file or run a command you can run.
 
-What you may run: `skel init`, `skel describe`, `skel doctor`, `skel config list|set`, `skel workspace setup`,
-`git remote get-url`, `coder list`, and the tracker's own tools. Never read skel's files (`~/.claude/skel`, its
-source) or look inside a workspace to find something out: what these do not report is not needed for setup.
+You may look anywhere: the CLI (`coder`, `git`), a workspace over `coder ssh`, the Coder MCP server, the tracker.
+Start with the commands below; they usually answer it. skel's own source is not needed for setup.
 
 ## 1. Find
 
@@ -16,8 +15,11 @@ untracked, plus the rules import (a CLAUDE.md that is in git is left alone, the 
 Never propose another place for the settings. "This Mac" agents need a lasting clone: never a Delta worktree's
 path in `skel local add`; ask for the user's own clone. Then run `skel describe`, `skel doctor`, `skel config list`, and work out, without asking:
 - **Repos:** `git remote get-url origin` of this folder (and of any other clone the user names) -> `owner/name`.
-- **Coder workspaces:** `coder list`; a workspace whose name matches the repo name (or its last part) is
-  its workspace. None matches: the repo is a local candidate.
+- **Coder workspaces:** `coder list`, or the Coder MCP server's `coder_list_workspaces` when the session has it
+  (`claude mcp list`; added with `claude mcp add --scope user coder -- coder exp mcp server`). A workspace whose name matches the repo
+  name (or its last part) is its workspace. No match by name: look at the clones inside,
+  `coder ssh <ws> -- 'for d in ~/*/; do [ -d "$d/.git" ] && echo "$d $(git -C "$d" remote get-url origin)"; done'`
+  (this starts a stopped workspace). Still none: the repo is a local candidate.
 - **Project:** the tracker's project name for these repos (the issue the user mentioned, or the repo name
   when nothing better is known). It keys `projects.projects`.
 - **Where the user watches the agents:** all three work at once, nothing to choose. Delta when the repo has
