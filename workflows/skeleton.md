@@ -98,8 +98,8 @@ return await skel.state({ id, set: { parts: <[{ part, files }] or null> } })
 Parts only when the gate scored Composability 2 and listed no SEAMS (`branches.md`).
 
 Exit: `approvals.skeleton` recorded with the commit; from here the skeleton is frozen at it. `approve`,
-`part`, `tests` and `skeletonUpdated` refuse without it, and `skel.check` reports any later skeleton commit
-as `skeleton-moved`.
+`part`, `tests` and `skeletonUpdated` refuse without it, and `skel.check` stage `code` reports any later
+skeleton commit as `skeleton-moved`, until the new commit has its own check and yes.
 
 ## Later: the user changed the approved skeleton
 

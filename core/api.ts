@@ -897,8 +897,8 @@ async function runCheck({ workspace, id, stage }: any = {}, record: boolean) {
   const approved = state0.approvals?.skeleton?.sha
   const testsSha = state0.tests?.sha
   if (stage === 'skeleton') {
+    // Not compared with the approved commit: a changed skeleton is approved again only after this check passes.
     args.push('--summary', `${p.state}/summary.md`)
-    if (approved) args.push('--frozen', approved)
   } else {
     args.push('--skeleton', approved ?? skeletonBranch(id), '--skeleton-ref', skeletonBranch(id))
     args.push('--tests', testsSha ?? testsBranch(id), '--tests-ref', testsBranch(id))

@@ -46,7 +46,7 @@ const stdinRest = nonce === null ? stdinText : nl < 0 ? '' : stdinText.slice(nl 
 const runNonce = require('node:crypto').randomUUID() // the same idea for the contract runners below
 const base = opt('--base') ?? 'origin/main'
 // Refs go to git as arguments: a leading "-" would make one an option.
-for (const f of ['--base', '--skeleton', '--tests', '--frozen', '--skeleton-ref', '--tests-ref'])
+for (const f of ['--base', '--skeleton', '--tests', '--skeleton-ref', '--tests-ref'])
   if (opt(f) !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._/^~-]*$/.test(opt(f))) { console.error(`skel-check: ${f} ${JSON.stringify(opt(f))} is not a ref`); process.exit(2) }
 const skelRef = stage === 'code' ? (opt('--skeleton') ?? usage()) : 'HEAD'
 const offline = process.env.SKEL_CHECK_OFFLINE === '1'
@@ -485,9 +485,6 @@ function main() {
   const sha = (ref) => git('rev-parse', `${ref}^{commit}`).trim()
   result.head = sha('HEAD')
   // The frozen commits: the approved skeleton (and tests) by sha; a branch that moved after approval fails.
-  const frozen = opt('--frozen')
-  if (stage === 'skeleton' && frozen && (!refExists(frozen) || sha(frozen) !== result.head))
-    fail('skeleton', 'skeleton-moved', `the skeleton was approved at ${frozen.slice(0, 12)} and is now at ${result.head.slice(0, 12)}: no skeleton commits after the user's yes (a change goes through the user, then approval and skeletonUpdated)`)
   for (const [flag, of] of [['--skeleton-ref', skelRef], ['--tests-ref', opt('--tests')]]) {
     const ref = opt(flag)
     if (stage === 'code' && ref && of && refExists(ref) && refExists(of) && sha(ref) !== sha(of))

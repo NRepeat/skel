@@ -467,13 +467,20 @@ test('skel.check runs skel-check in the agent worktree (local backend), counts a
       await skel.approval({ workspace: 'fx', id: 'C-1', stage: 'skeleton' })
       await skel.approve({ workspace: 'fx', id: 'C-1', task: 't' })
       assert.deepEqual(started, ['C-1'])
-      // F5: a skeleton commit after the yes: approve refuses, and both check stages report the moved ref.
+      // F5: a skeleton commit after the yes: approve refuses, and the code check reports the moved ref.
       const sk = join(home, 'agents', 'C-1-skeleton')
       w(join(sk, 'spec/src/discount.d.ts'), STUB + '\n// moved\n'); execFileSync('git', ['-C', sk, 'commit', '-qam', 'after approval'])
       await assert.rejects(() => skel.approve({ workspace: 'fx', id: 'C-1', task: 't' }), /moved after the user's yes/)
-      assert.ok((await skel.check({ workspace: 'fx', id: 'C-1', stage: 'skeleton' }) as any).failures.some((f: any) => f.rule === 'skeleton-moved'))
       const moved = await skel.check({ workspace: 'fx', id: 'C-1', stage: 'code' }) as any
       assert.ok(moved.failures.some((f: any) => f.rule === 'skeleton-moved'), JSON.stringify(moved.failures))
+      // The changed skeleton can be approved again: unchecked it is refused, its own check passes, the new yes pins it.
+      await assert.rejects(() => skel.approval({ workspace: 'fx', id: 'C-1', stage: 'skeleton' }), /has not passed on the skeleton's current commit/)
+      const again = await skel.check({ workspace: 'fx', id: 'C-1', stage: 'skeleton' }) as any
+      assert.equal(again.passed, true, JSON.stringify(again.failures))
+      await assert.rejects(() => skel.approve({ workspace: 'fx', id: 'C-1', task: 't' }), /moved after the user's yes/, 'a passed check is not a yes')
+      await skel.approval({ workspace: 'fx', id: 'C-1', stage: 'skeleton' })
+      await skel.approve({ workspace: 'fx', id: 'C-1', task: 't' })
+      assert.deepEqual(started, ['C-1', 'C-1'])
     } finally { skel.run = run }
     // ship: the user's yes, then check('code') passed on this very commit, then the code gate.
     w(join(home, '.agents', 'C-1', 'summary.md'), '## Verification\n- npm test: 3 passed\n')
