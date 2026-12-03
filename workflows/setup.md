@@ -12,8 +12,11 @@ Run `skel describe`, `skel doctor`, `skel config list`, then work out, without a
   its workspace. None matches: the repo is a local candidate.
 - **Project:** the tracker's project name for these repos (the issue the user mentioned, or the repo name
   when nothing better is known). It keys `projects.projects`.
-- **Where the user watches the code:** `.delta/settings.json` in the repo -> Delta; else editor over SSH
-  (`coder config-ssh`, `skel doctor` checks it).
+- **Where the user watches the agents:** all three work at once, nothing to choose. Delta when the repo has
+  `.delta/settings.json` (one thread per agent); an editor over SSH (`coder config-ssh`, `skel doctor` checks
+  it; `skel.open` gives the link); a plain Claude session in the terminal: `agent-attach <ID>` on this Mac,
+  `coder ssh <ws> -t -- agent-attach <ID>` for Coder (detach without stopping it: `Ctrl-\`). Name in the
+  summary which of them are ready.
 - **Tracker:** `tracker.adapter` and the key from `skel doctor`; check that the state names in
   `tracker.states` exist in the tracker.
 - **Workspaces:** each mapped Coder workspace lacking `agent-run` or `skel-check` needs
