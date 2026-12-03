@@ -6,7 +6,8 @@
 //   skel install   [--global|--local] [--tracker none|linear|github] [--sandbox auto|deno|off] [--skeleton agent|human] [--codegraph yes|no] [--yes] [--dry-run] [--force]
 //                                                    once per machine into ~/.claude (--local: ./.claude); asks on a TTY
 //   skel uninstall [--local]                          remove the install; every project's .skel stays
-//   skel init                                         in a project: ./.skel config + one import in ./CLAUDE.md (CLAUDE.local.md when CLAUDE.md is in git)
+//   skel init [--machine]                             in a project: ./.skel config + one import in ./CLAUDE.md (CLAUDE.local.md when CLAUDE.md is in git);
+//                                                     --machine (automatic in a Delta worktree): ~/.skel, for every folder without its own .skel/
 //   skel config    list | path | get <file>.<key> | set <file>.<key> <value> | set <file> '<json object>'
 //                                                    files: projects agents tracker policy architecture (optional)
 //   skel arch render [--write]                        spec/ARCHITECTURE.md from .skel/architecture.json (--write: into the repo)
@@ -130,9 +131,14 @@ function guardSecurity(before, restore, what) {
 const SECURITY_HINT = 'policy.sandbox, policy.ship, agents.*.runtime|cmd|env, projects.check|local|env_files'
 
 const EMPTY_MAPPING = { projects: {}, repos: {}, preview: {}, repo_dirs: {}, preview_url: {} }
-/** In a project: its config in ./.skel and one line in ./CLAUDE.md that imports the installed rules. No code. */
+/**
+ * In a project: its config in ./.skel and one line in ./CLAUDE.md that imports the installed rules. No code.
+ * A Delta worktree is one thread's throwaway folder: there (or with --machine) the config and the tasks go to
+ * ~/.skel, which every folder without its own .skel/ reads, so all threads share them and nothing is lost with one.
+ */
 function init() {
-  const dir = process.env.SKEL_HOME ?? resolve(`.${NAME}`)
+  const machine = flags.has('--machine') || /[\\/]delta[\\/]worktrees[\\/]/.test(process.cwd())
+  const dir = process.env.SKEL_HOME ?? (machine ? globalHome : resolve(`.${NAME}`))
   if (!existsSync(join(R, 'rules', 'ORCHESTRATOR.md'))) console.warn(`  note: ${NAME} is not installed on this machine yet: run \`${NAME} install\``)
   for (const f of FILES) {
     const p = join(dir, `${f}.json`)
@@ -147,6 +153,7 @@ function init() {
   }
   const prompts = join(dir, 'prompts')
   if (!existsSync(prompts)) step(`create ${prompts}/ (optional <role>.md files add instructions to a role)`, () => mkdirSync(prompts, { recursive: true }))
+  if (machine) return console.log(`\nconfig in ${dir}, for every folder without its own .${NAME}/ (no rules import: the /${NAME}: commands load their own steps).\nNext: /${NAME}:setup.`)
   // A CLAUDE.md in git is the team's: the import goes into CLAUDE.local.md, kept out of git, so nothing of skel
   // shows in the repo's diff.
   const line = `@${AT}rules/ORCHESTRATOR.md`, git = (...a) => spawnSync('git', a, { stdio: 'ignore' }).status === 0
@@ -485,7 +492,7 @@ function doctor() {
   check(`agent scripts in ${R}/bin (agent-run, skel-check)`, existsSync(join(R, 'bin', 'agent-run')) && existsSync(join(R, 'bin', 'skel-check')), `\`${NAME} install\``)
   check(`workflows, references, templates in ${R}`, DOCS.every((d) => existsSync(join(R, d))) && existsSync(join(R, 'workflows', 'task.md')), `\`${NAME} install\``)
   check(`\`${NAME}\` on PATH (agents run \`${NAME} code\`)`, have(NAME), `\`npm link\` in the ${NAME} clone, or \`npm i -g\` the package`)
-  check(`this project has .${NAME}/ (config: ${home})`, home !== globalHome, `\`${NAME} init\` in the project folder`)
+  check(`config: ${home}${home === globalHome ? ` (this machine's, for every folder without its own .${NAME}/)` : ''}`, existsSync(join(home, 'projects.json')), `\`${NAME} init\` (in a Delta worktree it goes to ~/.${NAME} by itself; elsewhere \`${NAME} init --machine\` does that)`)
   const err = existsSync(join(home, 'projects.json')) ? validate() : `no ${join(home, 'projects.json')}`
   if (!err) {
     const s = security()

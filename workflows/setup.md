@@ -10,9 +10,11 @@ source) or look inside a workspace to find something out: what these do not repo
 
 ## 1. Find
 
-No `.skel/` in this project: run `skel init` yourself, without asking (it writes `.skel/`, untracked, and the rules
-import; a CLAUDE.md that is in git is left alone, the import goes into CLAUDE.local.md). Never propose another place
-for the settings. Then run `skel describe`, `skel doctor`, `skel config list`, and work out, without asking:
+No config (`skel doctor`, line `config:` FAIL): run `skel init` yourself, without asking. It picks the place: in a
+Delta worktree (a thread's throwaway folder) `~/.skel`, which every thread reads; in a normal clone `./.skel`,
+untracked, plus the rules import (a CLAUDE.md that is in git is left alone, the import goes into CLAUDE.local.md).
+Never propose another place for the settings. "This Mac" agents need a lasting clone: never a Delta worktree's
+path in `skel local add`; ask for the user's own clone. Then run `skel describe`, `skel doctor`, `skel config list`, and work out, without asking:
 - **Repos:** `git remote get-url origin` of this folder (and of any other clone the user names) -> `owner/name`.
 - **Coder workspaces:** `coder list`; a workspace whose name matches the repo name (or its last part) is
   its workspace. None matches: the repo is a local candidate.
