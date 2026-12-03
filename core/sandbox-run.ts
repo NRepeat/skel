@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
-import { loadConfig, skel, skelRead, SKEL_READ_TYPES, SKEL_TYPES } from './api.ts'
+import { loadConfig, skel, skelRead, SKEL_READ_TYPES, SKEL_TYPES, stageGuard } from './api.ts'
 
 const IMAGE = 'skel-sandbox'
 // skel.wait() may block up to 55 min; leave room for the calls around it.
@@ -76,6 +76,7 @@ function supervisor(api: Record<string, any>) {
     logs,
     async call(method: string, args: unknown[]) {
       if (!Object.hasOwn(api, method)) throw new Error(`skel.${method} does not exist`)
+      if (api === skel) await stageGuard(method, args[0])
       return api[method](...args)
     },
     output: (tail?: string) => [...logs, tail].filter(Boolean).join('\n'),

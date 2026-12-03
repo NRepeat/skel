@@ -160,12 +160,26 @@ cat "$state/rules.md" "$state/task.md" > "$state/prompt.md"  # one file for runt
 
 # Claude settings for this agent, passed with --settings: the workspace defaults, the role's effort, and
 # the bypass-mode consent, so the user's own settings.json is never written.
-python3 - "$state/settings.json" "$effort" <<'PY'
-import json, os, sys
+# What skel approved for this agent (AGENT_SCOPE, JSON): the hook below holds its file edits to it.
+if [[ -n ${AGENT_SCOPE:-} ]]; then printf '%s' "$AGENT_SCOPE" > "$state/scope.json"; else rm -f "$state/scope.json"; fi
+# Hooks of skel's own, beside these scripts: the scope, and the trace into $state/trace (skel reads it at the end).
+lib=$here/skel-lib
+[[ -f $lib/scope.mjs ]] || lib=$here/../core
+python3 - "$state/settings.json" "$effort" "$lib" <<'PY'
+import json, os, shlex, sys
 base = "/etc/agent-claude-settings.json"
 s = json.load(open(base)) if os.path.exists(base) else {}
 if sys.argv[2]: s["effortLevel"] = sys.argv[2]
 s["skipDangerousModePermissionPrompt"] = True
+lib, hooks = sys.argv[3], s.setdefault("hooks", {})
+def add(event, command, matcher=None):
+    hooks.setdefault(event, []).append({**({"matcher": matcher} if matcher else {}), "hooks": [{"type": "command", "command": command, "timeout": 10}]})
+if os.path.exists(os.path.join(lib, "scope.mjs")):
+    add("PreToolUse", "node " + shlex.quote(os.path.join(lib, "scope.mjs")), "Edit|Write|MultiEdit|NotebookEdit")
+if os.path.exists(os.path.join(lib, "trace.mjs")):
+    trace = "SKEL_AGENT_HOOK=1 node " + shlex.quote(os.path.join(lib, "trace.mjs")) + " hook"
+    for e in ("SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"): add(e, trace)
+    for e in ("PreToolUse", "PostToolUse", "PostToolUseFailure"): add(e, trace, "*")
 with open(sys.argv[1] + ".tmp", "w") as f: json.dump(s, f)
 os.replace(sys.argv[1] + ".tmp", sys.argv[1])
 PY

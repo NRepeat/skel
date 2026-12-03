@@ -1,5 +1,5 @@
 {
-  "description": "skel: the model trace into .skel/trace (core/trace.mjs), agents' questions into the prompt (core/inbox.ts), the Bash guard for skel-gate / skel-runner (core/guard.mjs)",
+  "description": "skel: the model trace into .skel/trace (core/trace.mjs), agents' questions into the prompt (core/inbox.ts), the Bash guard for skel-gate / skel-runner (core/guard.mjs), memory and the session extract (core/hooks.ts)",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,16 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/core/trace.mjs\" hook",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --experimental-strip-types --no-warnings \"${CLAUDE_PLUGIN_ROOT}/core/hooks.ts\"",
+            "timeout": 30
           }
         ]
       }
@@ -81,6 +91,11 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/core/trace.mjs\" hook",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node --experimental-strip-types --no-warnings \"${CLAUDE_PLUGIN_ROOT}/core/hooks.ts\"",
+            "timeout": 30
           }
         ]
       }
@@ -103,6 +118,11 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/core/trace.mjs\" hook",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node --experimental-strip-types --no-warnings \"${CLAUDE_PLUGIN_ROOT}/core/hooks.ts\"",
+            "timeout": 30
           }
         ]
       }
@@ -114,6 +134,17 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/core/trace.mjs\" hook",
             "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --experimental-strip-types --no-warnings \"${CLAUDE_PLUGIN_ROOT}/core/hooks.ts\"",
+            "timeout": 30
           }
         ]
       }

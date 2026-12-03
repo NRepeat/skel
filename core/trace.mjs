@@ -41,6 +41,7 @@ export function record(h, now = new Date()) {
     text: ev === 'UserPromptSubmit' ? h.prompt : undefined, // word for word
     error: ev === 'PostToolUseFailure' ? cut(String(h.error ?? '')) : undefined,
     source: ev === 'SessionStart' ? h.source : undefined,
+    transcript: ev === 'SessionStart' ? h.transcript_path : undefined, // memory units link to it
     reason: ev === 'SessionEnd' ? h.reason : undefined,
   }
 }
@@ -48,7 +49,11 @@ export function record(h, now = new Date()) {
 export const traceDir = (project) => join(project, '.skel', 'trace')
 
 function write(h) {
-  const dir = traceDir(process.env.CLAUDE_PROJECT_DIR || h.cwd || process.cwd())
+  // A skel coding agent's trace goes into its state folder (agent-run wires this hook in with SKEL_AGENT_HOOK=1),
+  // where skel reads it; the plugin's own copy of the hook stays out of that session.
+  const agent = process.env.AGENT_STATE_DIR
+  if (agent && process.env.SKEL_AGENT_HOOK !== '1') return
+  const dir = agent ? join(agent, 'trace') : traceDir(process.env.CLAUDE_PROJECT_DIR || h.cwd || process.cwd())
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, '.gitignore'), '*\n')

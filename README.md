@@ -76,6 +76,18 @@ was made are in **[docs/method.md](docs/method.md)**.
 - **Task state in files:** `.skel/tasks/<id>/state.json` (phase, agents, prompt, approvals, rounds per
   gate, PR, links) and `gates.jsonl` (one line per gate round), through `skel.state` and
   `skel.recordGate`. A task resumes from its state.
+- **Memory, `.skel/skel.db`** (git-ignored; `node:sqlite` only, no vectors, models or downloads)
+  - Units with a known outcome: an agent's decision and what became of it, a gate verdict with its rules, an error
+    and the call that worked (from the trace), a question and its answer. Each has exact keys (file, module,
+    component, rule, contract label, role; codegraph symbols when `policy.codegraph`) and a transcript link.
+  - skel writes them (gates, answers, ship, clean, done) and searches them: exact keys first, then full text. The
+    model never queries it: the matches come with a new agent's task, a rework, an agent's question and the judges.
+    Anything that looks like a secret is not stored.
+  - The session extract: when a stage of a task has ended, the Stop hook asks the orchestrator for its decisions,
+    failures, the user's words and open questions; `skel.extract` checks the quotes and every reference. After a
+    compaction the task state and the last extract come back word for word.
+- **Control, no LLM:** a coding agent's file edits are held to the approved scope (PreToolUse hook), `skel.check`
+  fails on a file outside it however it was written, and each `skel.*` call is allowed only at its stage.
 - **Code Mode: `skel code`** (no MCP server; markdown and a CLI only, like GSD)
   - The model pipes JavaScript against a typed `skel` API into `skel code`; `skel code --types` prints the API.
   - The code runs in a sandbox with no network, no files and no environment, picked by
@@ -99,7 +111,7 @@ was made are in **[docs/method.md](docs/method.md)**.
 
 ## Requirements
 
-- Claude Code, Node ≥ 22.6, git, `gh` (logged in, for PRs). Docker is optional: without it the
+- Claude Code, Node ≥ 22.13 (`node:sqlite`), git, `gh` (logged in, for PRs). Docker is optional: without it the
   sandbox is Deno, which `skel install` brings as the npm package `deno` (no sudo).
 - Where the agents run, per repo (you can mix both):
   - **Local**, on your machine: `skel local add <name> <path to clone>`. It needs `dtach`, and installs
@@ -264,7 +276,10 @@ Settings live in four files (and an optional fifth) in the project's `.skel/` (`
 - **The approvals are recorded, not proven.** `skel.approval` is the hard gate the code checks
   (approve, ship, merge, drop refuse without it), but the orchestrator model is what calls it after your
   yes. It stops a skipped step, not a model that lies about your answer; for that, keep autonomous mode
-  off and watch the thread.
+  off and watch the thread. The same goes for `state.autonomous`: the model sets it on your word.
+- **The scope hook sees file edits, not the shell.** It holds Edit, Write, MultiEdit and NotebookEdit of Claude
+  agents; a write through Bash is caught by `skel.check` (and refused by `ship`), not stopped. A `custom`
+  runtime has no hooks, only the check. A local agent runs as you and could change its own scope file.
 - **Long calls.** Every Coder or local command is cut at 15 minutes, and `skel.wait` returns after at
   most 9 (call it again). A `check` whose project tests run longer than 15 minutes fails as a timeout;
   move the slow suite out of `projects.json check.<ws>.test`.

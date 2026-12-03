@@ -11,8 +11,8 @@ and config only: every pipeline step is a `skel` call inside `skel code`. The ta
 - skel is installed once per machine: `skel install` puts the runtime in `~/.claude/skel/` (the skel
   API and sandbox in `core/`, agent scripts, rules, `workflows/`, `references/`, `templates/`, docs,
   examples), the commands, the agents `skel-critic`, `skel-gate` and `skel-runner`, the
-  permissions `Bash(skel code*)`, `Bash(skel describe*)`, `Bash(skel doctor*)`, the inbox hook and the
-  Bash guard for `skel-gate` / `skel-runner` into `~/.claude`. `--local` does the same into
+  permissions `Bash(skel code*)`, `Bash(skel describe*)`, `Bash(skel doctor*)` into
+  `~/.claude`, and the plugin with the hooks (trace, memory, inbox, the Bash guard for `skel-gate` / `skel-runner`). `--local` does the same into
   `./.claude`, with the paths in the markdown rendered as `.claude/skel/…`. There is no MCP server.
   The installer asks where, the tracker, the sandbox, who writes the skeleton and codegraph (flags
   `--global|--local`, `--tracker`, `--sandbox`, `--skeleton agent|human`, `--codegraph yes|no`, `--yes`);

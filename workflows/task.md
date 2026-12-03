@@ -20,7 +20,9 @@ user's, as quotes), `approvals` ({ prompt, skeleton, ship, drop }: { at, by: 'us
 for the skeleton }, written only by `skel.approval` right after the user's yes: the hard gate), `autonomous`,
 `runner` (the last skel-runner PHASE), `parts`, `seams`, `pr`, `link`, `rounds` and `verdicts` (from
 `skel.recordGate`), `skeletonMode` ('agent' | 'human', overrides the config), `checks` (from
-`skel.check`: per stage, passed and failed attempts per component). Beside it, `gates.jsonl`: one line per
+`skel.check`: per stage, passed and failed attempts per component), `scope` (the files the coder may change,
+from the approval), `waiting` and `answered` (from `skel.answer`). Each method is allowed only at its phase, and a
+phase opens only after its approval: a refusal names what is missing. Beside it, `gates.jsonl`: one line per
 gate round, counted check and escape (`skel.escape`), the source of `skel.lessons` and `skel.metrics`.
 
 ## 0. Resume or start

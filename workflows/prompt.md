@@ -19,6 +19,8 @@ Fill `~/.claude/skel/templates/coder-prompt.md` from the issue, the mapping and 
 - acceptance criteria a test or a browser check can prove;
 - the files, modules and existing patterns to follow (the modules by their architecture-map names, and
   the existing functions to reuse that `task.md` step 1 found); the project decisions that apply;
+- the bullet "Relevant files and modules: <paths>" names every file or folder the change may touch, as plain
+  paths: for a small fix the approval pins them as the scope, and edits elsewhere are denied;
 - no secrets; no open choice left to the coder.
 
 Do not add the verification, skeleton or tester rules, or lessons: skel appends them to every run

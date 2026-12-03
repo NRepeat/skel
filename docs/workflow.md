@@ -120,7 +120,9 @@ agent asks for access by name only.
 ## 5. Autonomous mode
 
 Say "autonomous mode" for one task or for the session. A passed gate then replaces your yes on the
-prompt and the skeleton, and the PR opens by itself. Merging always stays with you.
+prompt, the skeleton and shipping, and the PR opens by itself. Merging always stays with you. The gate
+also answers the agents' questions. It cannot give access: it says "continue without it", or stops the
+task until you answer.
 
 ## 6. Watching the agents
 

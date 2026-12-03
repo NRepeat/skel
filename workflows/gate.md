@@ -6,7 +6,7 @@ in parallel on one artifact; the method is `~/.claude/skel/references/gates.md`.
 
 ## 0. The mechanical check (skeleton, code): a script before any LLM
 
-New logic only: a small fix has no skeleton to check against, so it starts at step 1.
+A small fix has no skeleton: its check is the changed files against the approved scope (`state.scope`).
 
 ```js
 const id = '<ID>', workspace = '<ws>', stage = '<skeleton | code>'

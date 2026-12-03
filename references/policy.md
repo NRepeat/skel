@@ -74,8 +74,12 @@ false (record the skipped judge as GO / PASS with the note "disabled"). Skip the
 Merging is the user's, unless `ship: merge` and the user said go.
 
 **Autonomous mode** is on only when the user says so, for a task or for the session. A passed gate then
-replaces the yes at points 1 and 2, and the PR opens by itself. The merge is never automatic. Record it:
-`skel.state({ id, set: { autonomous: true } })`.
+replaces the yes at points 1 to 3, and the PR opens by itself. The merge is never automatic. Record it:
+`skel.state({ id, set: { autonomous: true } })`. skel checks it in code: `approval({ by: 'autonomous' })` is
+refused unless that stage's gate passed after its last check; `drop` and the merge (`approval ship` by the
+user) are never autonomous. An agent's question goes to the gate (`workflows/question.md`): it answers, but it
+never gives access; to an access request it says "continue without it" or "stop", and after "stop" only the
+user can answer.
 
 ## Tracker
 

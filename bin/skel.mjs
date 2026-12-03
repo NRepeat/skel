@@ -336,7 +336,7 @@ async function install() {
     dropHooks(c)
     writeJson(s, c)
   })
-  step(`Claude Code plugin ${NAME}@${NAME} from ${PKG} (scope ${scope}): hooks trace, inbox and the Bash guard`, () => {
+  step(`Claude Code plugin ${NAME}@${NAME} from ${PKG} (scope ${scope}): hooks trace, inbox, memory and control, and the Bash guard`, () => {
     sh('claude', ['plugin', 'marketplace', 'add', PKG, '--scope', scope])
     sh('claude', ['plugin', 'install', `${NAME}@${NAME}`, '--scope', scope])
   })
@@ -577,7 +577,7 @@ function workspace() {
   const codegraph = readJson(join(home, 'policy.json'), {}).codegraph === true
   step(`install the agent scripts, skel-check and the design references into ${ws}${codegraph ? ', and codegraph (policy.codegraph)' : ''}`, () => {
     const root = dirname(dirname(src('workspace', 'setup.sh')))
-    const tar = spawnSync('tar', ['-C', root, '-c', 'workspace', 'references'], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, COPYFILE_DISABLE: '1' } })
+    const tar = spawnSync('tar', ['-C', root, '-c', 'workspace', 'references', 'core/scope.mjs', 'core/trace.mjs'], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, COPYFILE_DISABLE: '1' } })
     sh('coder', ['ssh', ws, '--', `rm -rf /tmp/skel && mkdir -p /tmp/skel && tar -C /tmp/skel -x && ${codegraph ? 'SKEL_CODEGRAPH=1 ' : ''}bash /tmp/skel/workspace/setup.sh`], { input: tar.stdout, stdio: ['pipe', 'inherit', 'inherit'] })
   })
 }

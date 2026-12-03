@@ -41,6 +41,10 @@ EOF
 $sudo chmod 755 "$prefix/skel-check"
 $sudo mkdir -p "$prefix/skel-lib"
 $sudo install -m 644 "$here"/skel-lib/* "$prefix/skel-lib/"
+# The agents' hooks (agent-run): the scope check and the trace.
+for f in scope trace; do
+  if [[ -f $here/../core/$f.mjs ]]; then $sudo install -m 644 "$here/../core/$f.mjs" "$prefix/skel-lib/$f.mjs"; fi
+done
 # The design references the skeleton agent reads (skel points a Coder agent at $prefix/skel-lib/<name>.md).
 for r in functions patterns architecture; do
   if [[ -f $here/../references/$r.md ]]; then $sudo install -m 644 "$here/../references/$r.md" "$prefix/skel-lib/$r.md"; fi
