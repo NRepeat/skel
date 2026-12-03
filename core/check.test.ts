@@ -630,6 +630,15 @@ func Send(msg string, urgent bool) error { panic("skeleton") }
 // ProcessData does it.
 func ProcessData(x string) (string, error) { panic("skeleton") }
 ` }), want)
+  // Go's own idioms are not tuples: (T, error), comma-ok (T, bool), and both.
+  assert.deepEqual(signature({ 'spec/pkg/y.go': `package pkg
+
+// Lookup finds a price; WHEN code is unknown THEN ok is false.
+func Lookup(code string) (price int, ok bool) { panic("skeleton") }
+
+// Load reads a price; WHEN code is unknown THEN found is false.
+func Load(code string) (int, bool, error) { panic("skeleton") }
+` }), [[], []])
   assert.deepEqual(signature({ 'spec/src/x.rs': `/// Quote; WHEN retries exceed 3 THEN stop.
 pub fn quote(a: &str, b: &str, c: u32, d: u32, e: &str) -> (String, u32) { todo!("skeleton") }
 

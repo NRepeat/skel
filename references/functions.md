@@ -437,7 +437,7 @@ pub fn unsubscribe(email: &Email) {}</good>
 <rationale>Checked once in the factory, valid everywhere after; a raw string is checked nowhere or everywhere.</rationale>
 </example>
 F-tuple [check] — array/tuple whose positions mean different things → record with named fields.
-  Exempt: the language's own result idiom (Go `(T, error)`).
+  Exempt: the language's own result idioms (Go `(T, error)`, comma-ok `(T, bool)`).
   https://refactoring.guru/replace-array-with-object
 <example rule="F-tuple">
 <bad lang="ts">export function locate(text: Source): [Line, Column]</bad>
@@ -617,7 +617,7 @@ TypeScript only, F-iface1 also covers Python Protocol/ABC, Rust traits and Go in
 | F-iface1 | interface with one implementation | signature parse: interfaces/abstract types vs. implementers in `spec/`; skip `port:` | < 2 impls | warn |
 | F-magic | unnamed numeric literal | contract text + param defaults: number other than 0, 1, -1 not equal to a declared constant's value; quoted text, ranges and a THEN echoing its WHEN skipped | ≥ 1 | error |
 | F-primitive | domain concept as raw primitive | signature parse: param/field name matching id/email/url/amount/price/currency/date/phone typed string/number | same concept in ≥ 3 signatures | warn |
-| F-tuple | positional mixed tuple | signature parse: tuple type with ≥ 2 differing element types; skip Go `(T, error)` | ≥ 1 | error |
+| F-tuple | positional mixed tuple | signature parse: tuple type with ≥ 2 differing element types; skip Go `(T, error)` and `(T, bool)` | ≥ 1 | error |
 | F-collection | mutable collection exposed | signature parse: method/getter on exported type returning `T[]`/`Map`/`Set`/slice/`Vec` without readonly | ≥ 1 | error |
 | F-field | public mutable field | signature parse: exported class field without `readonly` (TS); other languages by judgment | ≥ 1 | error |
 | F-dup | function already exists | name (case and `_` aside) or typed signature equal to an exported function in the base (a scan), plus codegraph's index of the worktree by name; skip `reuses:` / `new:`; the file a stub mirrors is not a duplicate of itself | ≥ 1 | warn |

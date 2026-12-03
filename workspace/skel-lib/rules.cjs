@@ -177,7 +177,7 @@ function tuples(type, lang) {
   if (lang === 'ts') scan('[')
   if (lang === 'rs') scan('(')
   if (lang === 'py') for (const m of type.matchAll(/\b[Tt]uple\[/g)) { const [inner] = balanced(type, m.index + m[0].length - 1); const els = split(inner); if (els.length > 1 && !els.includes('...')) out.push(els) }
-  if (lang === 'go' && type.startsWith('(')) { const els = split(balanced(type, 0)[0]).map((e) => e.split(/\s+/).pop()); if (els.at(-1) === 'error') els.pop(); if (els.length > 1) out.push(els) }
+  if (lang === 'go' && type.startsWith('(')) { const els = split(balanced(type, 0)[0]).map((e) => e.split(/\s+/).pop()); if (els.at(-1) === 'error') els.pop(); if (els.at(-1) === 'bool') els.pop(); if (els.length > 1) out.push(els) }
   return out.map((els) => els.map((e) => e.replace(/^[\w$]+\??\s*:\s*/, '').trim()))
 }
 const numbers = (s) => [...String(s).replace(/(["'`])(?:(?!\1).)*\1/g, '').matchAll(/(?<![\w.\-<>/])-?\d+(?:\.\d+)?(?![\w.<>\-])/g)].map((m) => m[0])
