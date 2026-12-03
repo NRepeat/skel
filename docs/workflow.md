@@ -34,8 +34,8 @@ prompt, the skeleton, and shipping the PR.
    - You can also tell the orchestrator in words with `/skel:config`.
    - **codegraph** (`policy.codegraph`, asked at install): a local code index the agents search before
      declaring a function; recommended.
-   - **Architecture map (optional):** the setup reads your tree, proposes modules and who may import
-     whom (preset `modular` for a new project, `fsd`, or `custom`), and on your yes writes
+   - **Architecture map (optional):** the first `/skel:arch` reads your tree, proposes modules and who
+     may import whom (preset `modular` for a new project, `fsd`, or `custom`), and on your yes writes
      `.skel/architecture.json` and `spec/ARCHITECTURE.md`. That file is yours: commit it; tasks never
      change it. `/skel:arch` then reports the repo against it (module sizes, erosion, cross-module
      imports, cycles, IO in domain code, the trend since last time) and proposes fixes you choose from.
