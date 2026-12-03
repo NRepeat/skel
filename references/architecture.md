@@ -60,16 +60,16 @@ keeps it as the authority.
 
 ## Rules
 
-| id | rule | default |
-|---|---|---|
-| A1 | modules import each other only via the public surface | error (fsd: off) |
-| A2 | no cycles between modules | error |
-| A3 | shared imports no module | error |
-| A4 | `domain/` imports no IO (db, http, fs, framework) | error |
-| A5 | modules never import app | error |
-| A6 | a slice imports a sibling slice of its module directly | warn |
-| A7 | every module is declared in the map; every stub names its module | error |
-| A8 | only the dependencies `allowedDeps` allows (fsd: the layer order) | error |
+| id | rule | default | because |
+|---|---|---|---|
+| A1 | modules import each other only via the public surface | error (fsd: off) | past the surface a module cannot change its insides |
+| A2 | no cycles between modules | error | in a cycle no module can be tested or changed alone |
+| A3 | shared imports no module | error | everyone imports shared, so it would pull that module in everywhere |
+| A4 | `domain/` imports no IO (db, http, fs, framework) | error | business rules stay testable without a database or a network |
+| A5 | modules never import app | error | app wires the modules; a module that needs app cannot stand alone |
+| A6 | a slice never imports a sibling slice of its module directly | warn | slices stay independent; what they share goes through domain/ or the surface |
+| A7 | every module is declared in the map; every stub names its module | error | a module outside the map escapes every other rule |
+| A8 | only the dependencies `allowedDeps` allows (fsd: the layer order) | error | a new dependency is the user's decision |
 
 ## How skel-check applies them
 

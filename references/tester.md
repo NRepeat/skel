@@ -3,7 +3,7 @@
 An independent agent, `<ID>-tests`, started with `skel.tests` together with the coder. A coder testing
 its own code tests what it wrote, not what was asked; so the tests come from the contract only.
 
-## Rules (api.ts `testsRule` sends them to the agent)
+## Rules (prompts.ts `testsRule` sends them to the agent)
 
 - **Contract only.** Sources: the issue's acceptance criteria, every Ensures and @throws in `spec/`,
   every rule in `spec/INVARIANTS.md`. It never looks at `agent/<ID>`, `~/agents/<ID>` or any other

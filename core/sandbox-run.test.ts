@@ -357,14 +357,14 @@ test('skel rejects bad input before touching Coder', async () => {
 })
 
 test('the tester writes tests from the contract, red before any code; the coder may not touch them', async () => {
-  const { testsRule, testsBranch, skeletonBranch, verifyRule } = await import('./api.ts')
+  const { promptText, testsRule, testsBranch, skeletonBranch, verifyRule } = await import('./api.ts')
   assert.equal(testsBranch('A-1'), 'agent/A-1-tests')
-  const withSkeleton = testsRule('A-1', skeletonBranch('A-1'))
+  const withSkeleton = promptText(testsRule('A-1', skeletonBranch('A-1')), { id: 'A-1-tests', task: 't' })
   for (const part of ['Ensures', '@throws', 'INVARIANTS.md', 'Never look at the implementation', 'agent/A-1', 'restore the source files', 'executable predicate',
     'at least one test per stub', 'intermediate values', 'end-to-end tests only for the',
     'FAIL on an assertion', 'A-1: tests', '## Test files', '## Verification', 'A-1-tests/verify/red.log', 'STOP'])
     assert.ok(withSkeleton.includes(part), `skeleton-mode tester rule mentions ${part}`)
-  const smallFix = testsRule('A-1', null)
+  const smallFix = promptText(testsRule('A-1', null), { id: 'A-1-tests', task: 't' })
   assert.ok(smallFix.includes('the bug, reproduced'), 'small fix: red on the base branch')
   assert.ok(!smallFix.includes('spec/'), 'small fix: no skeleton to read')
   for (const rule of [withSkeleton, smallFix])
@@ -372,8 +372,8 @@ test('the tester writes tests from the contract, red before any code; the coder 
 })
 
 test('the skeleton rule asks for structure only; implementing carries the verification rule', async () => {
-  const { skeletonRule, verifyRule } = await import('./api.ts')
-  const s = skeletonRule('A-1')
+  const { promptText, skeletonRule, verifyRule } = await import('./api.ts')
+  const s = promptText(skeletonRule('A-1'), { id: 'A-1', task: 't' })
   for (const part of ['spec/', '@throws', 'Ensures:', 'INVARIANTS.md', 'A-1: skeleton', 'STOP', 'Prose minimal', 'Complex functions first', 'intermediate values',
     'contract<typeof Spec.parse>', 'skel-check helper ts > spec/_skel.ts', '@raises(ParseError', 'skel-check helper go', 'todo!("skeleton")',
     '// @skel:begin parse', '// @skel:end parse', 'skel-check skeleton --base', '## Planned tests'])
@@ -381,7 +381,7 @@ test('the skeleton rule asks for structure only; implementing carries the verifi
   assert.ok(!s.includes('## Verification (mandatory'), 'no verification demanded before any code exists')
   assert.ok(!s.includes('human mode'), 'agent mode carries no human-mode text')
   // Human mode: formalize the user's description 1:1; gaps become proposals, never inventions.
-  const h = skeletonRule('A-1', 'parse(text) -> items\n  @ensures КОГДА пусто ТО []', 'English')
+  const h = promptText(skeletonRule('A-1', 'parse(text) -> items\n  @ensures КОГДА пусто ТО []', 'English'), { id: 'A-1', task: 't' })
   for (const part of ['human mode', 'formalize it, decide nothing', 'exactly as written', 'Add no', 'in English', 'КОГДА/ТО',
     'question.md (kind: question)', 'concrete additions', 'accepted description', '1:1', 'parse(text) -> items', 'skel-check skeleton'])
     assert.ok(h.includes(part), `human-mode rule mentions ${part}`)
@@ -407,14 +407,14 @@ test('human mode: the user\'s description is saved word for word and goes to the
   const { mkdtempSync, writeFileSync, readFileSync } = await import('node:fs')
   const { join } = await import('node:path')
   const { tmpdir } = await import('node:os')
-  const { skel } = await import('./api.ts')
+  const { promptText, skel } = await import('./api.ts')
   const d = mkdtempSync(join(tmpdir(), 'skel-human-'))
   writeFileSync(join(d, 'projects.json'), JSON.stringify({ projects: {}, repos: {} }))
   writeFileSync(join(d, 'agents.json'), JSON.stringify({ skeleton: { mode: 'human' } }))
   process.env.SKEL_HOME = d
   const rules: string[] = []
   const run = skel.run
-  skel.run = async (input) => { rules.push(input.rule(input.id)); return 'ok' }
+  skel.run = async (input) => { rules.push(promptText(input.rule(input.id), { id: input.id, task: input.task })); return 'ok' }
   try {
     await assert.rejects(() => skel.skeleton({ workspace: 'w', id: 'H-1', task: 't' }), /no description from the user/)
     const text = 'parseCode(code) -> percent\n  @raises InvalidCode КОГДА нет дефиса'
@@ -433,9 +433,9 @@ test('human mode: the user\'s description is saved word for word and goes to the
 })
 
 test('the coder treats the skeleton branch as the fixed reference', async () => {
-  const { implementRule, skeletonBranch } = await import('./api.ts')
+  const { implementRule, promptText, skeletonBranch } = await import('./api.ts')
   assert.equal(skeletonBranch('A-1'), 'agent/A-1-skeleton')
-  const r = implementRule('A-1', skeletonBranch('A-1'))
+  const r = promptText(implementRule('A-1', skeletonBranch('A-1')), { id: 'A-1', task: 't' })
   for (const part of ['--diff-filter=MDR agent/A-1-skeleton -- spec/', 'Never change or delete its files in spec/', 'question.md', '## Verification',
     'ONLY inside the `@skel:begin <fn>`', 'imports and nothing else', 'skel-check code --base', '--skeleton agent/A-1-skeleton'])
     assert.ok(r.includes(part), `implement rule mentions ${part}`)
