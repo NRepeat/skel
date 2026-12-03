@@ -109,7 +109,7 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
 ## Slash commands (`commands/skel/<name>.md`, each loads its workflow)
 | Command | Does | Workflow |
 |---|---|---|
-| `/skel:setup` | config checklist, one question at a time | `workflows/setup.md` |
+| `/skel:setup` | finds the config itself, asks only where agents write code | `workflows/setup.md` |
 | `/skel:task <id\|text>` | the full cycle, resumes from state | `workflows/task.md` → prompt, skeleton, tests, implement, gate, ship |
 | `/skel:issue <id> \| find <q>` | read, find or take a tracker issue | `workflows/task.md` |
 | `/skel:status` | one line per agent, open questions | `workflows/status.md` |

@@ -5,8 +5,14 @@ It proposes; it never changes code or the map. Snippets run as in `task.md`.
 
 ## 1. No map yet
 
-`skel.config().architecture` is null: say so in one line and offer `/skel:setup`'s architecture step
-(it proposes a map from the tree; the user confirms). Stop.
+`skel.config().architecture` is null: propose one (optional; recommended for a new or small/medium
+project). Read the tree of each local repo (`git ls-files`, top 3 levels; `codegraph files` when indexed)
+and propose a map in one message: the preset (`modular` for a new project; `fsd` when the tree already has
+app/pages/widgets/features/entities/shared; else `custom`), the modules with their paths, and
+`allowedDeps` from the imports you see. Ask: confirm, edit, or skip. On yes: `skel config set
+architecture '<the json>'` (validated), then `skel arch render --write` (writes `spec/ARCHITECTURE.md`
+into the repo beside `.skel/`; for a repo elsewhere print it with `skel arch render` and give it to the
+user). The user commits that file; it is theirs, and no task may change it. Then step 2.
 
 ## 2. Run it
 

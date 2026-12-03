@@ -1,10 +1,10 @@
 ---
-description: Guided setup — walk the user through skel's config step by step, as a checklist
-allowed-tools: Bash(skel code*), Bash(skel describe*), Bash(skel doctor*), Bash(skel config *), Bash(skel init*), Bash(skel arch render*), Bash(coder list*), Read
+description: Setup — find the config from git, Coder and the tracker, ask only where agents write code
+allowed-tools: Bash(skel code*), Bash(skel describe*), Bash(skel doctor*), Bash(skel config *), Bash(skel init*), Bash(skel arch render*), Bash(coder list*), Bash(skel workspace setup*), Bash(git remote*), Read
 ---
 
 <objective>
-Set skel up with the user, one open item at a time, until `skel doctor` passes.
+Set skel up: find every value you can, ask the user only where agents write code, then `skel doctor`.
 </objective>
 
 <execution_context>

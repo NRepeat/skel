@@ -9,8 +9,8 @@ prompt, the skeleton, and shipping the PR.
 1. **Install once per machine.** Get the CLI (`npm link` in a clone, or `npm i -g` from the package),
    then run `skel install`. It goes into `~/.claude` and touches no project. See the README.
 2. **Per project:** run `skel init` in its folder (it writes `.skel/` and one import line in
-   `CLAUDE.md`, no code), open Claude Code there and run `/skel:setup`. The steps below are what
-   the setup walks you through.
+   `CLAUDE.md`, no code), open Claude Code there and run `/skel:setup`. The setup finds the steps below
+   from git, Coder and the tracker, shows what it will set, and asks only where agents write code.
 3. **Map your projects** in `.skel/projects.json`, or with `skel config set`:
    ```json
    {

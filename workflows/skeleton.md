@@ -54,7 +54,7 @@ Agent **skel-runner** with WORKSPACE, ID, REPO, TASK = `state.prompt` word for w
 DECISIONS. No MODEL: Opus by default (`models.md`). Exit: it reports STATUS needs-user with the
 skeleton. A `question` report goes to `question.md` (in human mode it is usually the proposals of
 step 2.4; in agent mode often a new module or a dependency the architecture map does not allow: the
-user's call, and a map change goes through `/skel:setup`'s architecture step, never through the task).
+user's call, and a map change goes through `/skel:arch`, never through the task).
 The skeleton rule points the agent at `references/functions.md` (always), `patterns.md` (structure
 choices) and `architecture.md`, and makes it search the code for an existing function first.
 

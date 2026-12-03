@@ -217,7 +217,7 @@ repo, so its values for these keys count only once you trust exactly those value
 `skel init` writes `./.skel/{projects,agents,tracker,policy}.json` (tracker and policy from the
 install's `defaults/`) and `./.skel/prompts/`, and adds
 `@~/.claude/skel/rules/ORCHESTRATOR.md` to `./CLAUDE.md`. No code goes into the project.
-`/skel:setup` then walks you through the config. `skel uninstall` removes the install and keeps every
+`/skel:setup` then finds the config itself and asks only where agents write code. `skel uninstall` removes the install and keeps every
 project's `.skel/`. It edits `settings.json` first, takes back the folder trust its agent scripts
 added to `~/.claude.json` (they record each entry), removes the files, then lists what it leaves on the
 machine (`~/.agents`, `~/agents`, the archive, `~/.skel/machine.json`, the Keychain item, the Docker
