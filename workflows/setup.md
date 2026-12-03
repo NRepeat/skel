@@ -4,6 +4,10 @@ Set skel up for this project. Find every value you can yourself; the user decide
 code, and runs `skel trust` in their own terminal. Config goes through the CLI (`skel config set`,
 validated). Never ask the user to edit a file or run a command you can run.
 
+What you may run: `skel init`, `skel describe`, `skel doctor`, `skel config list|set`, `skel workspace setup`,
+`git remote get-url`, `coder list`, and the tracker's own tools. Never read skel's files (`~/.claude/skel`, its
+source) or look inside a workspace to find something out: what these do not report is not needed for setup.
+
 ## 1. Find
 
 No `.skel/` in this project: run `skel init` yourself, without asking (it writes `.skel/`, untracked, and the rules
@@ -21,8 +25,8 @@ for the settings. Then run `skel describe`, `skel doctor`, `skel config list`, a
   summary which of them are ready.
 - **Tracker:** `tracker.adapter` and the key from `skel doctor`; check that the state names in
   `tracker.states` exist in the tracker.
-- **Workspaces:** each mapped Coder workspace lacking `agent-run` or `skel-check` needs
-  `skel workspace setup <ws>` (re-run after a skel update).
+- **Workspaces:** after mapping, `skel doctor` checks each Coder workspace (reachable, skel scripts, Delta
+  signed in); a line `skel scripts in <ws>` FAIL means `skel workspace setup <ws>` (also after a skel update).
 - Agents, policy, sandbox, codegraph: the installer's defaults stand.
 
 ## 2. One message: what you will apply, and the one question
@@ -44,7 +48,8 @@ The user may correct any found value in the same reply.
 
 ## 3. Apply
 
-- `skel config set` each value (with corrections). Coder: `skel workspace setup <ws>` where needed.
+- `skel config set` each value (with corrections), then `skel doctor`; for each `skel scripts in <ws>` FAIL run
+  `skel workspace setup <ws>`.
 - Delta not signed in inside a workspace: the user runs `coder ssh <ws> -t -- ~/.local/bin/delta auth login`
   (interactive; never do it for them).
 - A wrong tracker state name: rename it in `tracker.states` to the tracker's own.

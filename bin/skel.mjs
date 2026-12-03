@@ -517,13 +517,14 @@ function doctor() {
     for (const [ws, repo] of Object.entries(locals)) check(`codegraph index in local ${ws} (${repo}/.codegraph)`, existsSync(join(String(repo), '.codegraph')), `\`codegraph init ${repo}\``)
   } else console.log(`note codegraph off (policy.codegraph): agents get no code index; \`${NAME} install --codegraph yes\` connects it`)
   if (have('coder')) {
-    // Agent sessions reach Delta only when Delta is signed in inside the workspace; otherwise no thread appears.
+    // Each mapped workspace: reachable, skel's scripts installed (skel workspace setup), and, when Delta is there,
+    // signed in (agent sessions reach Delta only then; otherwise no thread appears). One ssh per workspace.
     for (const ws of remote) {
-      const r = spawnSync('coder', ['ssh', ws, '--', 'd=$(command -v delta || echo ~/.local/bin/delta); [ -x "$d" ] || { echo no-delta; exit 0; }; "$d" auth status'], { encoding: 'utf8' })
+      const r = spawnSync('coder', ['ssh', ws, '--', 'echo skel-ok; for c in agent-run skel-check; do command -v $c >/dev/null || echo missing-$c; done; d=$(command -v delta || echo ~/.local/bin/delta); if [ -x "$d" ]; then "$d" auth status; else echo no-delta; fi'], { encoding: 'utf8' })
       const out = `${r.stdout}${r.stderr}`
-      if (out.includes('no-delta')) continue
-      if (!/Signed in|Not signed in/.test(out)) check(`workspace ${ws} reachable`, false, `\`coder start ${ws}\``)
-      else check(`Delta signed in on ${ws} (agent threads)`, !out.includes('Not signed in'), `\`coder ssh ${ws} -t -- ~/.local/bin/delta auth login\``)
+      if (!out.includes('skel-ok')) { check(`workspace ${ws} reachable`, false, `\`coder start ${ws}\``); continue }
+      check(`skel scripts in ${ws} (agent-run, skel-check)`, !out.includes('missing-'), `\`${NAME} workspace setup ${ws}\``)
+      if (!out.includes('no-delta')) check(`Delta signed in on ${ws} (agent threads)`, !out.includes('Not signed in'), `\`coder ssh ${ws} -t -- ~/.local/bin/delta auth login\``)
     }
     const sshConfig = join(homedir(), '.ssh', 'config')
     check('editor SSH hosts (coder config-ssh)', existsSync(sshConfig) && /Host coder\./.test(readFileSync(sshConfig, 'utf8')), '`coder config-ssh`')
