@@ -129,6 +129,7 @@ function guardSecurity(before, restore, what) {
 }
 const SECURITY_HINT = 'policy.sandbox, policy.ship, agents.*.runtime|cmd|env, projects.check|local|env_files'
 
+const EMPTY_MAPPING = { projects: {}, repos: {}, preview: {}, repo_dirs: {}, preview_url: {} }
 /** In a project: its config in ./.skel and one line in ./CLAUDE.md that imports the installed rules. No code. */
 function init() {
   const dir = process.env.SKEL_HOME ?? resolve(`.${NAME}`)
@@ -137,7 +138,12 @@ function init() {
     const p = join(dir, `${f}.json`)
     // The installer's answers (tracker, sandbox) live in <runtime>/defaults; the rest come from the examples.
     const from = existsSync(join(R, 'defaults', `${f}.json`)) ? join(R, 'defaults', `${f}.json`) : src('examples', NAME, `${f}.json`)
-    if (!existsSync(p)) step(`write ${p} (from ${from})`, () => { mkdirSync(dir, { recursive: true }); cpSync(from, p) })
+    if (!existsSync(p)) step(`write ${p} (from ${from})`, () => {
+      mkdirSync(dir, { recursive: true })
+      // The example's workspaces are made up (doctor would probe them): a project starts with an empty mapping.
+      if (f === 'projects') writeJson(p, { ...readJson(from, {}), ...EMPTY_MAPPING })
+      else cpSync(from, p)
+    })
   }
   const prompts = join(dir, 'prompts')
   if (!existsSync(prompts)) step(`create ${prompts}/ (optional <role>.md files add instructions to a role)`, () => mkdirSync(prompts, { recursive: true }))
