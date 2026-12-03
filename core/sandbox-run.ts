@@ -4,13 +4,11 @@
 // Coder credentials. `--read` is the read-only door for reviewers: same sandbox, read methods only.
 //
 // Modes, one protocol (see sandbox.ts) and one output format:
-//   docker  a throwaway container (image built from ./Dockerfile) running Deno with no permissions
-//   deno    the same Deno with no permissions, on the host (Deno from core/node_modules, else PATH)
+//   deno    Deno with no permissions, on the host (Deno from core/node_modules, else PATH)
 //   off     node:vm in this process, globals `skel` and `console` only. NOT a security boundary:
 //           code can reach this process through the objects it is handed; the one-door rule then
 //           rests on trusting the model.
-//   auto    docker when it runs and the image is built, else deno, else an error that says what to do
-import { randomUUID } from 'node:crypto'
+//   auto    deno (the default). 'docker', from versions that had a container mode, also means deno.
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -19,34 +17,15 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { loadConfig, skel, skelRead, SKEL_READ_TYPES, SKEL_TYPES, stageGuard } from './api.ts'
 
-const IMAGE = 'skel-sandbox'
 // skel.wait() may block up to 55 min; leave room for the calls around it.
 const TIMEOUT_MS = 60 * 60_000
 const HERE = fileURLToPath(new URL('.', import.meta.url))
-export type Mode = 'docker' | 'deno' | 'off'
+export type Mode = 'deno' | 'off'
 type Result = { ok: boolean; output: string }
 
 // No --allow-* flag: network, files, env, subprocesses and FFI are refused (--no-prompt makes them
 // errors). --no-remote/--no-npm also shut remote and npm imports, which Deno 2 would otherwise fetch.
 const DENO_ARGS = ['run', '--no-prompt', '--quiet', '--no-config', '--no-remote', '--no-npm', '--v8-flags=--max-old-space-size=200']
-
-/**
- * Outside: a container with no network, a read-only root, no Linux capabilities, no privilege
- * escalation, capped pids/memory/CPU and no mounts — nothing of the host is reachable. Inside: Deno.
- */
-const dockerArgs = (name: string) => [
-  'run', '--rm', '-i', '--name', name,
-  '--network', 'none', '--read-only', '--tmpfs', '/tmp:size=16m',
-  '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-  '--pids-limit', '64',
-  // Docker-in-Docker (e.g. inside a Coder workspace) cannot apply memory/CPU cgroups (threaded cgroup v2),
-  // so there SKEL_SANDBOX_CGROUP_LIMITS=0 drops them; the V8 heap cap and the timeout still bound a run.
-  ...(process.env.SKEL_SANDBOX_CGROUP_LIMITS === '0' ? [] : ['--memory', '256m', '--cpus', '1']),
-  IMAGE, ...DENO_ARGS, 'sandbox.ts',
-]
-
-/** Docker answers and the image is built. */
-export const dockerReady = () => spawnSync('docker', ['image', 'inspect', IMAGE], { stdio: 'ignore', timeout: 15_000 }).status === 0
 
 /** The Deno binary: the npm package `deno` in core/node_modules, else `deno` on PATH, else null. */
 export function denoBin(): string | null {
@@ -59,14 +38,13 @@ export function denoBin(): string | null {
   return r.status === 0 ? r.stdout.split('\n')[0].trim() || null : null
 }
 
-/** The mode policy.sandbox picks, and why. Throws when auto finds neither Docker nor Deno. */
+/** The mode policy.sandbox picks, and why. Throws when Deno is missing and the sandbox is not off. */
 export async function sandboxMode(): Promise<{ mode: Mode; why: string }> {
   const setting = (await loadConfig().catch(() => null))?.policy?.sandbox ?? 'auto'
-  if (setting !== 'auto') return { mode: setting, why: `policy.sandbox is "${setting}"` }
-  if (dockerReady()) return { mode: 'docker', why: `auto: Docker runs and the ${IMAGE} image is built` }
+  if (setting === 'off') return { mode: 'off', why: 'policy.sandbox is "off"' }
   const deno = denoBin()
-  if (deno) return { mode: 'deno', why: `auto: no Docker image ${IMAGE}; Deno at ${deno}` }
-  throw new Error(`no sandbox: Docker with the ${IMAGE} image (\`skel install\` builds it) and Deno (\`skel install\` brings it) are both missing; or \`skel config set policy.sandbox off\` to run without one`)
+  if (deno) return { mode: 'deno', why: `policy.sandbox is "${setting}"; Deno at ${deno}` }
+  throw new Error('no sandbox: Deno is missing (`skel install` brings it as the npm package deno, or install deno); or `skel config set policy.sandbox off` to run without one')
 }
 
 /** One run's bookkeeping for every mode: log lines, skel dispatch, the final output. */
@@ -85,8 +63,8 @@ function supervisor(api: Record<string, any>) {
 }
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** docker and deno: a child process speaking the JSON-lines protocol on stdin/stdout. */
-function runChild(cmd: string, args: string[], code: string, api: Record<string, any>, cleanup = () => {}): Promise<Result> {
+/** deno: a child process speaking the JSON-lines protocol on stdin/stdout. */
+function runChild(cmd: string, args: string[], code: string, api: Record<string, any>): Promise<Result> {
   const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], cwd: HERE })
   const s = supervisor(api)
   const send = (m: unknown) => child.stdin.write(JSON.stringify(m) + '\n')
@@ -99,7 +77,6 @@ function runChild(cmd: string, args: string[], code: string, api: Record<string,
       if (settled) return
       settled = true
       clearTimeout(timer)
-      cleanup()
       child.kill('SIGKILL')
       resolve({ ok, output: s.output(tail) })
     }
@@ -127,9 +104,9 @@ function runChild(cmd: string, args: string[], code: string, api: Record<string,
  * inside the context by vm-compiled code, and they reach the host only through one strict-mode bridge
  * function kept in a closure. Only strings cross it (JSON both ways), so no host object, function or
  * prototype is reachable from the snippet (`skel.x.constructor` is the context's own Function).
- * Still not a security boundary (same process, shared CPU/memory, V8 bugs): prefer deno or docker.
+ * Still not a security boundary (same process, shared CPU/memory, V8 bugs): prefer deno.
  */
-// ponytail: the timeout only bounds awaits; a synchronous endless loop hangs `skel code` (Ctrl-C). Use deno/docker if that matters.
+// ponytail: the timeout only bounds awaits; a synchronous endless loop hangs `skel code` (Ctrl-C). Use deno if that matters.
 const OFF_PRELUDE = `'use strict';
 (bridge) => {
   const call = (method, args) => new Promise((resolve, reject) => {
@@ -181,14 +158,9 @@ export async function execute(code: string, api: Record<string, any> = skel, mod
     try { mode = (await sandboxMode()).mode } catch (error) { return { ok: false, output: `error: ${message(error)}` } }
   }
   if (mode === 'off') return runInProcess(code, api)
-  if (mode === 'deno') {
-    const deno = denoBin()
-    if (!deno) return { ok: false, output: 'error: policy.sandbox is "deno" but Deno is missing: `npm install` in the runtime core/ (`skel install` does it), or install deno' }
-    return runChild(deno, [...DENO_ARGS, join(HERE, 'sandbox.ts')], code, api)
-  }
-  const name = `${IMAGE}-${randomUUID()}`
-  // Killing the docker CLI does not stop the container; kill it by name.
-  return runChild('docker', dockerArgs(name), code, api, () => spawn('docker', ['kill', name], { stdio: 'ignore' }).on('error', () => {}))
+  const deno = denoBin()
+  if (!deno) return { ok: false, output: 'error: Deno is missing: `npm install` in the runtime core/ (`skel install` does it), or install deno' }
+  return runChild(deno, [...DENO_ARGS, join(HERE, 'sandbox.ts')], code, api)
 }
 
 const HELP = `Write the BODY of an async function on stdin (or -e '<js>'): \`await\` the API, \`console.log\` what you
@@ -202,7 +174,7 @@ async function main(argv: string[]) {
   if (argv.includes('--mode')) {
     try {
       const m = await sandboxMode()
-      const ready = m.mode === 'off' || (m.mode === 'deno' ? !!denoBin() : dockerReady())
+      const ready = m.mode === 'off' || !!denoBin()
       console.log(JSON.stringify({ ...m, ready }))
       return 0
     } catch (error) { console.error(message(error)); return 1 }

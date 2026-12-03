@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync as mkHome } from 'node:fs'
-import { homedir as realHome, tmpdir as tmp0 } from 'node:os'
+import { tmpdir as tmp0 } from 'node:os'
 import { join as join0 } from 'node:path'
 import { test } from 'node:test'
-import { denoBin, dockerReady, execute, sandboxMode } from './sandbox-run.ts'
+import { denoBin, execute, sandboxMode } from './sandbox-run.ts'
 import { trustProject } from './api.ts'
 
 // A scratch HOME for the whole file: ~/.skel/machine.json (trust) and agent folders never touch the real one.
-process.env.DOCKER_CONFIG ??= join0(realHome(), '.docker')
 process.env.HOME = mkHome(join0(tmp0(), 'skel-test-home-'))
 
 const fake = {
@@ -19,13 +18,13 @@ test('skel code: --types prints the API, a snippet on stdin runs, --read refuses
   const { spawnSync } = await import('node:child_process')
   const { mkdtempSync } = await import('node:fs')
   const { join } = await import('node:path')
-  const { tmpdir, homedir } = await import('node:os')
+  const { tmpdir } = await import('node:os')
   // A bare HOME and cwd, so the CLI uses this package's core/, not an installed runtime.
   const tmp = mkdtempSync(join(tmpdir(), 'skel-cli-'))
   const cli = new URL('../bin/skel.mjs', import.meta.url).pathname
   const code = (argv: string[], input?: string) => spawnSync('node', [cli, 'code', ...argv], {
     cwd: tmp, input, encoding: 'utf8',
-    env: { ...process.env, HOME: tmp, DOCKER_CONFIG: join(homedir(), '.docker'), SKEL_HOME: new URL('../examples/skel', import.meta.url).pathname },
+    env: { ...process.env, HOME: tmp, SKEL_HOME: new URL('../examples/skel', import.meta.url).pathname },
   })
   const types = code(['--types'])
   assert.equal(types.status, 0)
@@ -41,9 +40,8 @@ test('skel code: --types prints the API, a snippet on stdin runs, --read refuses
   assert.match(refused.stderr, /skel\.ship does not exist/)
 })
 
-// Every mode speaks the same protocol; docker is skipped where Docker or its image is missing.
+// Every mode speaks the same protocol.
 const MODES = [
-  ['docker', dockerReady() ? false : 'Docker or the skel-sandbox image is not available'],
   ['deno', denoBin() ? false : 'Deno is not installed (npm install in core/)'],
   ['off', false],
 ] as const
@@ -67,11 +65,6 @@ for (const [mode, skip] of MODES) {
   })
 }
 
-test('docker: code runs in the Linux container, not on the host', { skip: MODES[0][1] }, async () => {
-  const r = await execute('console.log(Deno.build.os)', fake, 'docker')
-  assert.equal(r.output, 'linux')
-})
-
 test('off: only skel and console; no process, require or import', async () => {
   const r = await execute('console.log(typeof process, typeof require, typeof Deno, typeof skel, typeof console); return 1', fake, 'off')
   assert.equal(r.output, 'undefined undefined undefined object object\nreturn: 1')
@@ -94,7 +87,7 @@ test('off: no host-realm function is reachable (F1: skel.x.constructor, console.
   }
 })
 
-test('policy.sandbox picks the mode; auto falls back to deno', async () => {
+test('policy.sandbox picks the mode; auto and the old docker mean deno', async () => {
   const { mkdtempSync, writeFileSync } = await import('node:fs')
   const { join } = await import('node:path')
   const { tmpdir } = await import('node:os')
@@ -108,9 +101,12 @@ test('policy.sandbox picks the mode; auto falls back to deno', async () => {
     await trustProject(d)
     assert.deepEqual(await sandboxMode(), { mode: 'off', why: 'policy.sandbox is "off"' })
     assert.equal((await execute('return typeof process', fake)).output, 'return: "undefined"')
-    writeFileSync(join(d, 'policy.json'), JSON.stringify({ sandbox: 'auto' }))
-    const auto = await sandboxMode().catch((e) => ({ mode: 'error', why: e.message }))
-    assert.equal(auto.mode, dockerReady() ? 'docker' : denoBin() ? 'deno' : 'error')
+    for (const sandbox of ['auto', 'docker']) {
+      writeFileSync(join(d, 'policy.json'), JSON.stringify({ sandbox }))
+      await trustProject(d)
+      const m = await sandboxMode().catch((e) => ({ mode: 'error', why: e.message }))
+      assert.equal(m.mode, denoBin() ? 'deno' : 'error')
+    }
   } finally { delete process.env.SKEL_HOME }
 })
 
@@ -460,7 +456,7 @@ test('only a summary with verification evidence counts as verified', async () =>
   assert.equal(isVerified('## Summary\nx\n## Verification\n### Chrome\n/en/rings: no console errors\n## Left\n-'), true)
 })
 
-for (const [mode, skip] of MODES.slice(0, 2)) for (const [what, code] of [
+for (const [mode, skip] of MODES.slice(0, 1)) for (const [what, code] of [
   ['network', 'await fetch("https://example.com")'],
   ['files', 'await Deno.readTextFile("/etc/hosts")'],
   ['node:fs', 'return (await import("node:fs")).readFileSync("/etc/hosts", "utf8")'],

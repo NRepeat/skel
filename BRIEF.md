@@ -98,7 +98,7 @@ You = orchestrator. You never write project code. Agents write code. You plan, g
   - `status: on-change|interval|off`;
   - `reply: {language, style}`;
   - `agentLanguage`;
-  - `sandbox: auto|docker|deno|off` (where `skel code` runs; `off` = node:vm, no boundary: the one-door rule is then on you);
+  - `sandbox: auto|deno|off` (where `skel code` runs; `off` = node:vm, no boundary: the one-door rule is then on you);
   - `checkAttempts` (3): failed checks per component before the user;
   - `checks`: rule id → `error|warn|off` over the defaults;
   - `codegraph: true|false`: the agents' local code index (codegraph, MIT) and its MCP server; `skel install --codegraph yes`;

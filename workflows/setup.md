@@ -46,9 +46,9 @@ For each: one question with 2–4 options, recommendation first; apply the answe
    the agent only formalizes it; any task can still switch either way). `skel config set
    agents.skeleton.mode human`.
 6. **Policy** (`~/.claude/skel/references/policy.md`): ship `pr` or `merge`; status `on-change`,
-   `interval` or `off`; reply language and style; the agents' language; the sandbox (`auto`,
-   `docker`, `deno` or `off`; `skel doctor` shows the active one; `off` is no security boundary, so
-   recommend it only when neither Docker nor Deno can run). The rule severities (`policy.checks`,
+   `interval` or `off`; reply language and style; the agents' language; the sandbox (`auto` =
+   `deno`, or `off`; `skel doctor` shows the active one; `off` is no security boundary, so recommend
+   it only when Deno cannot run). The rule severities (`policy.checks`,
    `references/functions.md` and `patterns.md` tables) only if the user wants one stricter or looser.
    **codegraph** (`policy.codegraph`; MIT, github.com/colbymchenry/codegraph): recommend yes. Yes gives the
    coding agents a local code index per worktree and its MCP server, F-dup reads it, `/skel:arch` adds its

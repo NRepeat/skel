@@ -91,13 +91,11 @@ was made are in **[docs/method.md](docs/method.md)**.
 - **Code Mode: `skel code`** (no MCP server; markdown and a CLI only, like GSD)
   - The model pipes JavaScript against a typed `skel` API into `skel code`; `skel code --types` prints the API.
   - The code runs in a sandbox with no network, no files and no environment, picked by
-    `policy.sandbox`: `docker` (a container running Deno with no permissions), `deno` (the same Deno
-    on this machine, no Docker needed), `auto` (docker when its image is built, else deno; the
-    default) or `off`.
+    `policy.sandbox`: `auto` (the default) or `deno` — Deno with no permissions on this machine — or
+    `off`. No Docker.
   - `off` runs the code in `node:vm` inside skel with only `skel` and `console` visible. **vm is not a
     security boundary**: code can reach the skel process through the objects it is handed, so with
-    `off` the one-door rule rests on trusting the model. Choose it only where neither Docker nor Deno
-    can run.
+    `off` the one-door rule rests on trusting the model. Choose it only where Deno cannot run.
   - Coder credentials stay in the CLI process, outside the sandbox, and are never printed.
   - `skel code --read` allows only the read-only calls, for reviewers.
 - **Commands**
@@ -111,8 +109,8 @@ was made are in **[docs/method.md](docs/method.md)**.
 
 ## Requirements
 
-- Claude Code, Node ≥ 22.13 (`node:sqlite`), git, `gh` (logged in, for PRs). Docker is optional: without it the
-  sandbox is Deno, which `skel install` brings as the npm package `deno` (no sudo).
+- Claude Code, Node ≥ 22.13 (`node:sqlite`), git, `gh` (logged in, for PRs). No Docker: the sandbox is Deno,
+  which `skel install` brings as the npm package `deno` (no sudo).
 - Where the agents run, per repo (you can mix both):
   - **Local**, on your machine: `skel local add <name> <path to clone>`. It needs `dtach`, and installs
     it with brew or apt. Agents work in `~/agents/<workspace>/<id>` with your own Claude Code login.
@@ -143,8 +141,7 @@ In a terminal, `skel install` asks, one line each, Enter takes the default:
 1. **Where:** this machine, `~/.claude` (default), or this project only, `./.claude`.
 2. **Tracker:** none (default), linear or github. For Linear it offers to store the API key in the
    macOS Keychain right away (`skel tracker key`: typed, never echoed).
-3. **Sandbox:** auto (default), docker, deno or off. It shows what it found first: Docker installed
-   or running, the `skel-sandbox` image built, Deno on PATH.
+3. **Sandbox:** auto (default: Deno with no permissions) or off.
 4. **Who writes the skeleton:** the skeleton agent (default), or you (human mode: you describe the
    functions, the agent formalizes them; `docs/workflow.md`, "Writing the skeleton yourself"). Any
    task can still switch.
@@ -154,7 +151,7 @@ In a terminal, `skel install` asks, one line each, Enter takes the default:
    server; `skel workspace setup` installs it in Coder workspaces too (`policy.codegraph`).
 
 Flags answer them instead: `--global` / `--local`, `--tracker <none|linear|github>`,
-`--sandbox <auto|docker|deno|off>`, `--skeleton <agent|human>`, `--codegraph <yes|no>`; `--yes` (or no
+`--sandbox <auto|deno|off>`, `--skeleton <agent|human>`, `--codegraph <yes|no>`; `--yes` (or no
 terminal, as in CI) takes the defaults for the rest. Example: `skel install --local --yes --tracker none --sandbox deno`.
 
 The tracker, sandbox, skeleton and codegraph answers are defaults for projects: there is no project at install
@@ -170,7 +167,6 @@ reinstall keeps the saved defaults. The sandbox answer is also the machine's own
   API and its sandbox (`core/`, with the npm package `deno` installed into `core/node_modules`), the
   local agent scripts (`bin/`), `workspace/`, the rules, `workflows/`, `references/`, `templates/`,
   the docs, the config examples and `defaults/`;
-- the sandbox image `skel-sandbox`, when the sandbox is auto or docker and Docker is running;
 - the commands in `~/.claude/commands/skel/` and the agents `skel-critic`, `skel-gate`, `skel-runner`
   in `~/.claude/agents/`. Every path in that markdown is written as `~/.claude/skel/…`; with `--local`
   the installer renders it as `.claude/skel/…`. Agents installed under the old names (`critic.md`,
@@ -225,7 +221,7 @@ install's `defaults/`) and `./.skel/prompts/`, and adds
 project's `.skel/`. It edits `settings.json` first, takes back the folder trust its agent scripts
 added to `~/.claude.json` (they record each entry), removes the files, then lists what it leaves on the
 machine (`~/.agents`, `~/agents`, the archive, `~/.skel/machine.json`, the Keychain item, the Docker
-image) and, in a terminal, offers to remove each.
+image earlier versions built) and, in a terminal, offers to remove each.
 
 ## Configure
 
@@ -236,7 +232,7 @@ Settings live in four files (and an optional fifth) in the project's `.skel/` (`
 | `projects.json` | which workspace and repo each project uses, preview links, `local` repos, `check` commands, and `env_files` (per workspace, the gitignored env files copied into each agent worktree; none by default) |
 | `agents.json` | per role (skeleton, coder, tester, critic, gate, reviewer): runtime (`claude` or any CLI agent via `custom`), model, effort, on/off, extra prompt, `env` (variable names a local agent may see beyond the base list: PATH, HOME, USER, LOGNAME, LANG, LC_*, TERM, SHELL, TMPDIR, CLAUDE_CONFIG_DIR; never `SKEL_LINEAR_API_KEY` or `CODER_*`) |
 | `tracker.json` | `linear`, `github` or `none`, how pipeline steps map to tracker states, and optionally `repos` / `teams` (the only repos or Linear teams skel reads or moves; GitHub defaults to `projects.json` repos) |
-| `policy.json` | how far "go" ships (`pr` or `merge`), when status is posted, reply language and style, the agents' language, the sandbox (`auto`, `docker`, `deno`, `off`), check rule severities (`checks`), `codegraph`, `maxAgents` (at once per workspace, default 5) |
+| `policy.json` | how far "go" ships (`pr` or `merge`), when status is posted, reply language and style, the agents' language, the sandbox (`auto` = `deno`, `off`), check rule severities (`checks`), `codegraph`, `maxAgents` (at once per workspace, default 5) |
 | `architecture.json` | optional, never written by `skel init`: the module map (`references/architecture.md`); `skel arch render --write` turns it into the repo's `spec/ARCHITECTURE.md` |
 
 - **Change a setting:** `skel config set <file>.<key> <value>`. It validates and refuses a bad value.
@@ -271,8 +267,7 @@ Settings live in four files (and an optional fifth) in the project's `.skel/` (`
   read. Use Coder workspaces when that matters.
 - **`policy.sandbox off`** runs snippets in `node:vm` inside the `skel` process. No host object or
   function is handed in (`skel` and `console` are built inside the context, one string-only bridge),
-  but it is the same process: not a boundary against V8 bugs, an endless loop, or memory. Prefer deno
-  or docker.
+  but it is the same process: not a boundary against V8 bugs, an endless loop, or memory. Prefer deno.
 - **The approvals are recorded, not proven.** `skel.approval` is the hard gate the code checks
   (approve, ship, merge, drop refuse without it), but the orchestrator model is what calls it after your
   yes. It stops a skipped step, not a model that lies about your answer; for that, keep autonomous mode

@@ -3,7 +3,7 @@
 // project's config, so a person or the orchestrator agent itself can set everything up. Run
 // `skel describe` for the agent-facing guide.
 //
-//   skel install   [--global|--local] [--tracker none|linear|github] [--sandbox auto|docker|deno|off] [--skeleton agent|human] [--codegraph yes|no] [--yes] [--dry-run] [--force]
+//   skel install   [--global|--local] [--tracker none|linear|github] [--sandbox auto|deno|off] [--skeleton agent|human] [--codegraph yes|no] [--yes] [--dry-run] [--force]
 //                                                    once per machine into ~/.claude (--local: ./.claude); asks on a TTY
 //   skel uninstall [--local]                          remove the install; every project's .skel stays
 //   skel init                                         in a project: ./.skel config + one import in ./CLAUDE.md
@@ -94,7 +94,7 @@ const ALLOW = [`Bash(${NAME} code*)`, `Bash(${NAME} describe*)`, `Bash(${NAME} d
 const isGuard = (h) => /\/core\/guard\.mjs/.test(JSON.stringify(h))
 // Left by earlier versions, which served the API as MCP servers and allowed every skel command; uninstall and install drop them.
 const LEGACY_MCP = [NAME, `${NAME}-read`]
-const IMAGE = `${NAME}-sandbox` // the Docker sandbox image; core/sandbox-run.ts runs it
+const IMAGE = `${NAME}-sandbox` // the Docker image earlier versions built for the sandbox: uninstall offers to remove it
 const OLD_IMAGE = 'orch-sandbox' // its name before the rename: listed by uninstall, never removed unasked
 const LEGACY_ALLOW = [...LEGACY_MCP.map((n) => `mcp__${n}__code`), `Bash(${NAME} *)`]
 /** A word for a shell command line: single-quoted. */
@@ -192,7 +192,7 @@ function sync({ project = true } = {}) {
 }
 
 const TRACKERS = ['none', 'linear', 'github']
-const SANDBOXES = ['auto', 'docker', 'deno', 'off']
+const SANDBOXES = ['auto', 'deno', 'off']
 const SKELETONS = ['agent', 'human']
 const YESNO = ['yes', 'no']
 // codegraph (MIT, github.com/colbymchenry/codegraph): installed into the runtime, never into a project.
@@ -227,24 +227,17 @@ async function answers() {
     a.tracker ??= saved('tracker', 'adapter', 'none')
     if (a.tracker === 'linear' && rl && process.platform === 'darwin')
       a.linearKey = await ask('   Store the Linear API key in the Keychain now (typed, never echoed)?', [['yes', 'yes'], ['later', 'later: `skel tracker key`']], 'yes') === 'yes'
-    const d = detect()
-    console.log(`   detected: docker ${!d.docker ? 'not installed' : !d.dockerUp ? 'installed, not running' : d.image ? `running, image ${IMAGE} built` : 'running, image not built yet'}; deno ${have('deno') ? 'on PATH' : 'not on PATH'} (skel brings its own, the npm package deno)`)
-    if (!a.sandbox && rl) { a.sandbox = await ask('3. Sandbox for `skel code`?', [['auto', 'auto: docker if ready, else deno'], ['docker', 'docker'], ['deno', 'deno, no Docker needed'], ['off', 'off: no sandbox, trust the model']], saved('policy', 'sandbox', 'auto')); a.explicit.sandbox = true }
+    if (!a.sandbox && rl) { a.sandbox = await ask('3. Sandbox for `skel code`?', [['auto', 'deno with no permissions (skel brings it as the npm package deno)'], ['off', 'off: no sandbox, trust the model']], saved('policy', 'sandbox', 'auto')); a.explicit.sandbox = true }
     a.sandbox ??= saved('policy', 'sandbox', 'auto')
+    if (a.sandbox === 'docker') a.sandbox = 'auto' // saved by versions that had a container mode
     const savedSkeleton = readJson(join(R, 'defaults', 'agents.json'), {}).skeleton?.mode ?? 'agent'
     if (!a.skeleton && rl) { a.skeleton = await ask('4. Who writes the skeleton?', [['agent', 'the skeleton agent (Opus) designs it'], ['human', 'you: describe the functions in pseudocode, the agent only formalizes']], savedSkeleton); a.explicit.skeleton = true }
     a.skeleton ??= savedSkeleton
     const savedCodegraph = saved('policy', 'codegraph', true) ? 'yes' : 'no'
     if (!a.codegraph && rl) { a.codegraph = await ask('5. Connect codegraph (a local code index the agents search before writing new code; MIT, open source)?', [['yes', 'yes'], ['no', 'no']], savedCodegraph); a.explicit.codegraph = true }
     a.codegraph ??= savedCodegraph
-    return { ...a, ...d }
+    return a
   } finally { rl?.close() }
-}
-function detect() {
-  const docker = have('docker')
-  const dockerUp = docker && spawnSync('docker', ['info'], { stdio: 'ignore', timeout: 20_000 }).status === 0
-  const image = dockerUp && spawnSync('docker', ['image', 'inspect', IMAGE], { stdio: 'ignore' }).status === 0
-  return { docker, dockerUp, image }
 }
 
 /**
@@ -263,7 +256,6 @@ async function install() {
   console.log(`${NAME}: ${isLocal ? 'local install into ./.claude' : 'global install, once for this machine, into ~/.claude'} (runtime ${R}); tracker ${a.tracker}, sandbox ${a.sandbox}, skeleton ${a.skeleton}, codegraph ${a.codegraph}`)
   for (const [c, why] of [['claude', 'Claude Code CLI'], ['git', 'git'], ['coder', 'Coder CLI (only for the Coder backend)']])
     if (!have(c)) console.warn(`  missing: ${c} (${why})`)
-  if (a.sandbox === 'docker' && !a.dockerUp) console.warn('  note: sandbox docker, but Docker is not running: `skel code` fails until it runs and `skel install` builds the image')
   if (a.sandbox === 'off') console.warn('  note: sandbox off runs snippets in node:vm inside skel itself; that is not a security boundary')
   dropLegacyMcp()
   step(`${NAME} API and sandbox -> ${R}/core (\`${NAME} code\` runs it)`, () => {
@@ -274,10 +266,6 @@ async function install() {
   const deps = Object.keys(readJson(join(PKG, 'core', 'package.json'), {}).dependencies ?? {})
   if (deps.length) step(`npm install in ${R}/core (${deps.join(', ')}: the Deno binary for the deno sandbox, no sudo)`, () =>
     sh('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: join(R, 'core') }))
-  if (['auto', 'docker'].includes(a.sandbox) && a.dockerUp) step(`build the sandbox image ${IMAGE}`, () => {
-    try { sh('docker', ['build', '-q', '-t', IMAGE, join(R, 'core')], { stdio: 'ignore' }) }
-    catch { console.warn(`  the image did not build; ${a.sandbox === 'auto' ? 'auto falls back to deno' : 'retry `skel install` once Docker works'}`) }
-  })
   step(`defaults for new projects -> ${R}/defaults (tracker.adapter ${a.tracker}, policy.sandbox ${a.sandbox}, policy.codegraph ${a.codegraph === 'yes'}, agents.skeleton.mode ${a.skeleton}; \`${NAME} init\` copies them)`, () => {
     writeJson(join(R, 'defaults', 'tracker.json'), { ...readJson(join(PKG, 'examples', NAME, 'tracker.json'), {}), adapter: a.tracker })
     writeJson(join(R, 'defaults', 'policy.json'), { ...readJson(join(PKG, 'examples', NAME, 'policy.json'), {}), sandbox: a.sandbox, codegraph: a.codegraph === 'yes' })
@@ -409,7 +397,7 @@ async function uninstall() {
   console.log('\nleft on this machine:')
   for (const [p, what] of left) console.log(`  ${p}  (${what})`)
   if (keychain) console.log('  Keychain item skel-linear-api-key  (the Linear key)')
-  if (image) console.log(`  docker image ${IMAGE}`)
+  if (image) console.log(`  docker image ${IMAGE}  (the sandbox image of earlier ${NAME} versions; unused now)`)
   if (oldImage) console.log(`  docker image ${OLD_IMAGE}  (built by earlier ${NAME} versions, or by another tool: \`docker image rm ${OLD_IMAGE}\` if unused)`)
   if (!interactive() || dry) return console.log(`remove them yourself if you no longer need them (\`${NAME} uninstall\` in a terminal asks for each)`)
   const rl = createInterface({ input: process.stdin, output: process.stdout })
@@ -498,11 +486,10 @@ function doctor() {
   const inConfig = (d) => existsSync(join(homedir(), '.config', d, 'token'))
   if ((inKeychain('orch-coder-url') && !inKeychain(`${NAME}-coder-url`)) || (inConfig('orch') && !inConfig(NAME)))
     console.log(`note Coder credentials found only under the old names (Keychain orch-coder-url / orch-coder-token, ~/.config/orch/): ${NAME} does not read them; store them again as Keychain ${NAME}-coder-url / ${NAME}-coder-token (or ~/.config/${NAME}/url, token), then delete the old ones`)
-  // The mode `skel code` would use (policy.sandbox; for auto, what it found), and whether it can run.
+  // The mode `skel code` would use (policy.sandbox), and whether it can run.
   const m = spawnSync('node', [...nodeFlags, '--no-warnings', src('core', 'sandbox-run.ts'), '--mode'], { env: { ...process.env, SKEL_HOME: home }, encoding: 'utf8' })
   const mode = m.status === 0 ? JSON.parse(m.stdout) : null
   const fixes = {
-    docker: 'start Docker and run `skel install` (builds the image), or `skel config set policy.sandbox deno`',
     deno: '`skel install` (npm installs Deno into the runtime), or install deno, or `skel config set policy.sandbox off`',
   }
   check(mode ? `sandbox: ${mode.mode} (${mode.why})` : 'sandbox available', mode?.ready, mode ? fixes[mode.mode] : (m.stderr || m.stdout).trim())

@@ -23,13 +23,10 @@ What the user's go covers:
 
 ## Sandbox
 
-Where `skel code` runs the JavaScript (`skel doctor` prints the active mode and, for auto, why):
-- `auto` (default): `docker` when Docker runs and the `skel-sandbox` image is built, else `deno`,
-  else `skel code` fails and says how to fix it.
-- `docker`: a container with no network, a read-only root, no capabilities, capped pids and memory,
-  running Deno with no permissions.
-- `deno`: the same Deno on this machine, with no `--allow-*` flag and no remote or npm imports. No
-  Docker needed; skel brings Deno as the npm package `deno`.
+Where `skel code` runs the JavaScript (`skel doctor` prints the active mode):
+- `auto` (default) or `deno`: Deno on this machine, with no `--allow-*` flag and no remote or npm
+  imports; skel brings it as the npm package `deno`. Without Deno, `skel code` fails and says how to
+  fix it. No Docker (dropped 2026-12-03; a saved `docker` is read as `deno`).
 - `off`: `node:vm` inside skel, with only `skel` and `console`; no `process`, `require` or `import`.
   **Not a security boundary**: code can reach the skel process through the objects it is handed.
   With `off` the one-door rule rests on trusting the model, so keep to `skel` as if it were enforced.

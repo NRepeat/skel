@@ -36,12 +36,12 @@ declare const skel: {
    *   status: { mode: 'on-change' | 'interval' | 'off', intervalMin } — when to post agent status unasked
    *   reply: { language: 'auto' | <name>, style: 'concise' | 'detailed' } — how to answer the user
    *   agentLanguage — what agents write comments, commits, PRs and summaries in (passed to every run)
-   *   sandbox: 'auto' | 'docker' | 'deno' | 'off' — where this very code runs
+   *   sandbox: 'auto' | 'deno' | 'off' — where this very code runs
    *   checkAttempts — failed check() rounds per component before it goes to the user (default 3)
    * agents.skeleton.mode: 'agent' (default) | 'human' (the user writes the skeleton; a task overrides it with
    * state({ id, set: { skeletonMode } })); check: workspace -> { test, mutation } commands for check().
    */
-  config(): Promise<{ projects: Record<string, unknown>; repos: Record<string, unknown>; preview_url?: Record<string, string>; policy: { ship: 'pr' | 'merge'; status: { mode: 'on-change' | 'interval' | 'off'; intervalMin: number }; reply: { language: string; style: 'concise' | 'detailed' }; agentLanguage: string; sandbox: 'auto' | 'docker' | 'deno' | 'off' }; [k: string]: unknown }>
+  config(): Promise<{ projects: Record<string, unknown>; repos: Record<string, unknown>; preview_url?: Record<string, string>; policy: { ship: 'pr' | 'merge'; status: { mode: 'on-change' | 'interval' | 'off'; intervalMin: number }; reply: { language: string; style: 'concise' | 'detailed' }; agentLanguage: string; sandbox: 'auto' | 'deno' | 'off' }; [k: string]: unknown }>
   /** Same as config(); kept for older prompts. */
   projects(): Promise<Record<string, unknown>>
   /** Read an issue through the configured tracker adapter (linear | github: owner/repo#123 | none). */
@@ -403,8 +403,8 @@ export const DEFAULT_POLICY = {
   status: { mode: 'on-change', intervalMin: 15 }, // 'on-change' | 'interval' | 'off'
   reply: { language: 'auto', style: 'concise' }, // language of replies to the user ('auto' = theirs); 'concise' | 'detailed'
   agentLanguage: 'English', // what coding agents write code comments, commits, PRs and summaries in
-  // Where `skel code` runs the snippet: 'auto' (docker if its image is built, else deno) | 'docker'
-  // (container + Deno) | 'deno' (Deno on the host, no permissions) | 'off' (node:vm, NOT a boundary).
+  // Where `skel code` runs the snippet: 'auto' = 'deno' (Deno on the host, no permissions) | 'off' (node:vm, NOT a
+  // boundary). 'docker', written by versions that had a container mode, is still read and means deno.
   sandbox: 'auto',
   // skel.check failures per component before it goes to the user instead of another rework (ai-functions max_attempts).
   checkAttempts: 3,
@@ -665,7 +665,7 @@ export async function loadConfig({ asTrusted = false } = {}): Promise<any> {
   if (!['pr', 'merge'].includes(policy.ship)) throw new Error(`policy.ship must be "pr" or "merge"`)
   if (!['on-change', 'interval', 'off'].includes(policy.status.mode)) throw new Error('policy.status.mode must be on-change, interval or off')
   if (typeof policy.agentLanguage !== 'string' || !/^[A-Za-z][A-Za-z ()-]{1,30}$/.test(policy.agentLanguage)) throw new Error('policy.agentLanguage must be a language name')
-  if (!['auto', 'docker', 'deno', 'off'].includes(policy.sandbox)) throw new Error('policy.sandbox must be auto, docker, deno or off')
+  if (!['auto', 'docker', 'deno', 'off'].includes(policy.sandbox)) throw new Error('policy.sandbox must be auto, deno or off')
   if (!Number.isInteger(policy.checkAttempts) || policy.checkAttempts < 1 || policy.checkAttempts > 10) throw new Error('policy.checkAttempts must be an integer 1..10')
   if (!isPlain(policy.checks)) throw new Error('policy.checks must be an object: { <rule id>: "error" | "warn" | "off" }')
   for (const [k, v] of Object.entries(policy.checks)) if (!CHECK_RULES.includes(k) || !SEVERITIES.includes(v as string))

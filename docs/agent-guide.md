@@ -58,7 +58,7 @@ and config only: every pipeline step is a `skel` call inside `skel code`. The ta
 | policy.json | status | `{ mode: on-change\|interval\|off, intervalMin }` | on-change, 15 |
 | policy.json | reply | `{ language: auto\|<name>, style: concise\|detailed }` | auto, concise |
 | policy.json | agentLanguage | language agents write code comments, commits, PRs in | English |
-| policy.json | sandbox | where `skel code` runs: `auto` (docker if its image is built, else deno) \| `docker` \| `deno` (Deno on this machine, no permissions) \| `off` (node:vm: not a security boundary) | auto |
+| policy.json | sandbox | where `skel code` runs: `auto` = `deno` (Deno on this machine, no permissions) \| `off` (node:vm: not a security boundary) | auto |
 | policy.json | checkAttempts | failed `skel.check` rounds per component before it goes to the user | 3 |
 | policy.json | checks | `{ "<rule id>": "error" \| "warn" \| "off" }` over the skel-check defaults (F-*, P-*, F-dup) | F-split, F-name, F-primitive, F-iface1, F-dup, P-variants warn; the rest error |
 | policy.json | codegraph | `true`: codegraph (MIT, github.com/colbymchenry/codegraph) from the runtime indexes each agent worktree and serves its MCP to the coding agents; `skel install --codegraph yes`, then `skel workspace setup` per Coder workspace | install answer (recommended yes) |
