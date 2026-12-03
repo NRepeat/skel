@@ -630,6 +630,10 @@ func Send(msg string, urgent bool) error { panic("skeleton") }
 // ProcessData does it.
 func ProcessData(x string) (string, error) { panic("skeleton") }
 ` }), want)
+  // F-collection on a Python method: list/dict/set out of a public method fails; Sequence and private helpers pass.
+  const py = (body: string) => signature({ 'spec/pkg/cart_contract.py': `class Cart:\n    \"\"\"A cart.\"\"\"\n\n${body}` })
+  assert.deepEqual(py(`    def items(self) -> list[str]:\n        \"\"\"The items.\"\"\"\n        ...\n`), [['F-collection'], []])
+  assert.deepEqual(py(`    def items(self) -> Sequence[str]:\n        \"\"\"The items.\"\"\"\n        ...\n\n    def _rows(self) -> list[str]:\n        \"\"\"Raw rows.\"\"\"\n        ...\n`), [[], []])
   // Go's own idioms are not tuples: (T, error), comma-ok (T, bool), and both.
   assert.deepEqual(signature({ 'spec/pkg/y.go': `package pkg
 

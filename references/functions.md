@@ -467,6 +467,11 @@ F-collection [check] — type exposes its internal collection mutably → return
 <example rule="F-collection">
 <bad lang="ts">export declare class Cart { items(): Item[] }</bad>
 <good lang="ts">export declare class Cart { items(): readonly Item[]; add(item: Item): void }</good>
+<bad lang="py">class Cart:
+    def items(self) -> list[Item]: ...</bad>
+<good lang="py">class Cart:
+    def items(self) -> Sequence[Item]: ...
+    def add(self, item: Item) -> None: ...</good>
 <bad lang="go">func (c Cart) Items() []Item {</bad>
 <good lang="go">func (c Cart) Items() iter.Seq[Item] {
 func (c Cart) Add(item Item) error {</good>

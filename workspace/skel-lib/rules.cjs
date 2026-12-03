@@ -265,7 +265,9 @@ function findings(stubs, meta, componentOf) {
     if (vague) report(t, 'F-name', `"${t.name}": "${vague}" says nothing; name what it is`)
     if (t.iface && !tags.port && implementers(t).length < 2) report(t, 'F-iface1', `${t.name} has ${implementers(t).length} implementation(s) in spec/: use the concrete type, or mark \`port: <system>\``)
     if (t.lang === 'ts' && t.kind === 'class') for (const m of t.members) if (!m.method && !m.readonly && !m.hidden) report(t, 'F-field', `public mutable field ${t.name}.${m.name}: readonly, or a method with a contract`)
-    if (t.lang === 'ts') for (const m of t.members) if (m.method && /^(?!readonly\b)(\w+\[\]|Array<|Map<|Set<)/.test(m.type ?? '')) report(t, 'F-collection', `${t.name}.${m.name} exposes a mutable ${m.type}: return a read-only view, declare add/remove`)
+    // Python methods live only in their class's members (pyScan), so they are checked here, with TS's.
+    const exposes = { ts: /^(?!readonly\b)(\w+\[\]|Array<|Map<|Set<)/, py: /^([Ll]ist|[Dd]ict|[Ss]et)\[/ }[t.lang]
+    if (exposes) for (const m of t.members) if (m.method && !m.name.startsWith('_') && exposes.test(m.type ?? '')) report(t, 'F-collection', `${t.name}.${m.name} exposes a mutable ${m.type}: return a read-only view, declare add/remove`)
     if (PATTERN_SUFFIX.test(t.name) && !tags.pattern && !t.error) report(t, 'P-named', `"${t.name}" reads as a pattern: name it on the contract line (\`pattern: <name>\`) or rename`)
     if (tags.pattern && !PATTERNS.includes(tags.pattern)) report(t, 'P-known', `unknown pattern "${tags.pattern}" (patterns.md: ${PATTERNS.join(', ')})`)
     if (['strategy', 'state'].includes(tags.pattern) && implementers(t).length < 3) report(t, 'P-variants', `pattern: ${tags.pattern} with ${implementers(t).length} variant(s) in spec/ (needs 3): a function or a switch over a closed type`)
